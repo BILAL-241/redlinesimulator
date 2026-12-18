@@ -39,8 +39,8 @@ const UI = {
     on('p-abandon', function () { Game.endEvent(true); Game.respawn('Event abandoned'); Game.resume(); });
     on('p-quit', function () { Game.toMenu(); UI.showModal('md-pause', false); });
     // map
-    on('bm-close', function () { Game.closeMap(); }); on('bm-clear', function () { Game.wp = null; self.bigSel = null; self.bmInfo(); });
-    on('bm-wp', function () { if (self.bigSel) { Game.wp = { x: self.bigSel.x, z: self.bigSel.z }; Game.toast('Waypoint set', false); } });
+    on('bm-close', function () { Game.closeMap(); }); on('bm-clear', function () { Game.wp = null; self.bigSel = null; self.bmInfo(); self.drawBigMap(); });
+    on('bm-wp', function () { if (self.bigSel) { Game.wp = { x: self.bigSel.x, z: self.bigSel.z }; Game.toast('Waypoint set', false); self.drawBigMap(); } });
     on('bm-go', function () {
       const s = self.bigSel; if (!s || !s.h === undefined) return; Game.closeMap(); Game.resume();
       Game.teleport(s.x - Math.sin(s.h) * 14, s.z - Math.cos(s.h) * 14, s.h); Game.camH = s.h; Game.snapCamera(); Game.toast('Arrived: ' + s.name, false);
@@ -50,7 +50,7 @@ const UI = {
     on('r-again', function () { Game.retryEvent(); }); on('r-ok', function () { Game.closeResults(); });
     // settings
     on('s-close', function () { self.closeSettings(); });
-    on('s-reset', function () { if (!self.resetArm) { self.resetArm = true; $('s-reset').textContent = 'Tap again to erase everything'; } else { self.resetArm = false; try { localStorage.removeItem(SAVE_KEY); localStorage.removeItem('rg2_settings'); } catch (e) { /* ignore */ } location.reload(); } });
+    on('s-reset', function () { if (!self.resetArm) { self.resetArm = true; $('s-reset').textContent = 'Tap again to erase everything'; } else { self.resetArm = false; try { localStorage.removeItem(SAVE_KEY); localStorage.removeItem(SETTINGS_KEY); } catch (e) { /* ignore */ } location.reload(); } });
     // confirm dialog
     on('c-apply', function () { self.confirmDo('apply'); }); on('c-discard', function () { self.confirmDo('discard'); }); on('c-cancel', function () { self.confirmDo('cancel'); });
     // hud buttons
@@ -75,6 +75,7 @@ const UI = {
       b.addEventListener('pointerdown', function (e) { e.preventDefault(); try { b.setPointerCapture(e.pointerId); } catch (er) { /* ignore */ } set(true); });
       ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (n) { b.addEventListener(n, function () { set(false); }); });
     });
+    const camera = $('h-btn-camera'); if(camera) camera.addEventListener('click', () => Game.cycleDrivingCamera());
     const a = $('t-act'); if (a) a.addEventListener('pointerdown', function (e) { e.preventDefault(); Input.pressed.KeyE = true; });
   },
 
@@ -114,7 +115,8 @@ const UI = {
       const e = $(id); e.innerHTML = opts.map(function (o) { return '<button type="button" class="chip' + (o[0] === cur ? ' on' : '') + '" data-v="' + o[0] + '">' + o[1] + '</button>'; }).join('');
       e.onclick = function (ev) { const b = ev.target.closest('button'); if (!b) return; const v = b.dataset.v; fn(isNaN(+v) || v === '' ? v : +v); self.renderSettings(); };
     };
-    chips('s-q', [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']], settings.quality, function (v) { settings.quality = v; saveSettings(); applyQuality(); });
+    chips('s-handling', [['arcade', 'Arcade'], ['weighted', 'Weighted']], settings.handling, v => { settings.handling = v === 'weighted' ? v : 'arcade'; saveSettings(); });
+    chips('s-q', [['auto', 'Auto'], ['low', 'Low (small PC)'], ['medium', 'Medium'], ['high', 'High']], settings.quality, function (v) { if (settings.quality !== v) resetAutoQualitySamples(); settings.quality = v; saveSettings(); applyQuality(); });
     chips('s-snd', [[1, 'On'], [0, 'Off']], settings.sound ? 1 : 0, function (v) { settings.sound = !!v; Sound.setMuted(!v); saveSettings(); });
     chips('s-un', [['kmh', 'km/h'], ['mph', 'mph']], settings.units, function (v) { settings.units = v; saveSettings(); });
     chips('s-cam', [[0, 'Chase'], [1, 'Close'], [2, 'Cockpit']], settings.camera, function (v) { settings.camera = v; saveSettings(); });
@@ -161,12 +163,12 @@ const UI = {
     Game.closeGarage();
   },
   renderGarage: function () {
-    const g = this.g, tabs = [['shop', 'Dealership'], ['cars', 'My Cars'], ['paint', 'Paint'], ['wheels', 'Wheels'], ['body', 'Body'], ['perf', 'Tuning'], ['driver', 'Driver']];
+    const g = this.g, tabs = [['shop', 'Dealership'], ['cars', 'My Cars'], ['paint', 'Paint'], ['wheels', 'Wheels'], ['body', 'Body'], ['perf', 'Tuning'], ['driver', 'Character']];
     $('g-tabs').innerHTML = tabs.map(function (t) { return '<button type="button" role="tab" data-t="' + t[0] + '" class="' + (g.tab === t[0] ? 'on' : '') + '">' + t[1] + '</button>'; }).join('');
     this.refreshWallet(); this.renderBody(); this.renderStats(); this.renderFoot();
   },
   pick: function (id) {
-    const g = this.g; g.id = id; g.sellArm = false; g.draft = clone(SAVE.owned[id] || defaultMods());
+    const g = this.g; g.id = id; g.sellArm = false; g.draft = clone(SAVE.owned[id] || defaultMods(id));
     if (SAVE.owned[id]) { SAVE.current = id; persist(); }
     Garage.show(id, g.draft); this.renderBody(true); this.renderStats(); this.renderFoot();
   },
@@ -200,10 +202,21 @@ const UI = {
       h += '<div class="chips"><span class="lab2" style="margin:0 6px 0 0;align-self:center">Sort</span>' + [['price', 'Price'], ['speed', 'Speed'], ['accel', 'Accel'], ['handling', 'Handling']].map(function (s) { return '<button type="button" class="chip' + (g.sort === s[0] ? ' on' : '') + '" data-a="sort" data-v="' + s[0] + '">' + s[1] + '</button>'; }).join('') + '</div>';
       let list = CARS.filter(function (c) { return (g.cls === 'All' || c.cls === g.cls) && (!g.q || (c.make + ' ' + c.model).toLowerCase().indexOf(g.q.toLowerCase()) >= 0); });
       list.sort(function (a, b) { return g.sort === 'price' ? a.price - b.price : b.rate[g.sort] - a.rate[g.sort]; });
+      const arrivals = list.filter(c => c.edition), signature = arrivals.filter(c => c.signatureSeries), sunset = arrivals.filter(c => c.sunsetClassic), recent = arrivals.filter(c => !c.signatureSeries && !c.sunsetClassic);
+      if (!g.q && g.cls === 'All') {
+        if (sunset.length) h += '<div class="opt arriving"><div class="lab">Sunset Classics · 1980s collection</div><div class="carlist">' + sunset.map(c => self.carCard(c.id,false)).join('') + '</div></div>';
+        if (signature.length) h += '<div class="opt arriving"><div class="lab">New arrivals · Signature Series</div><div class="carlist">' + signature.map(c => self.carCard(c.id,false)).join('') + '</div></div>';
+        if (recent.length) h += '<div class="opt"><div class="lab">Recent additions</div><div class="carlist">' + recent.map(c => self.carCard(c.id,false)).join('') + '</div></div>';
+        list = list.filter(c => !c.edition);
+      }
       h += '<div class="carlist">' + (list.length ? list.map(function (c) { return self.carCard(c.id, false); }).join('') : '<div class="empty">No cars match.</div>') + '</div>';
     } else if (g.tab === 'paint') {
       if (!owned) h = needOwn; else {
         const sv = SAVE.owned[g.id];
+        h += '<div class="opt arriving"><div class="lab">Style Lab · instant previews</div><div class="carlist">' + GARAGE_LOOKS.map(function (look,i) {
+          const draft=garageLookDraft(d,i), on=JSON.stringify(draft)===JSON.stringify(d), price=modsCost(g.id,sv,draft);
+          return '<button type="button" class="cc' + (on?' on':'') + '" data-a="look" data-v="' + i + '" aria-pressed="' + on + '"><span class="mk">' + esc(look.name) + '</span><span class="md">' + esc(look.desc) + '</span><span class="pips">' + (price ? cr(price) : '0 CR') + ' total to apply</span></button>';
+        }).join('') + '</div><div class="hint">Try a look without spending credits. Apply in the footer to save it.</div></div>';
         h += this.swatchRow('Colour', 'paint', PAINTS, function (p) { return p[1]; }, function (p) { return p ? p[0] : ''; }, d.customPaint ? undefined : COST.paint);
         h += '<div class="opt"><div class="lab">Custom colour<em>' + (d.customPaint ? (sv.customPaint === d.customPaint ? 'applied' : cr(COST.customPaint)) : cr(COST.customPaint)) + '</em></div><div class="colorpick"><input id="g-cpaint" type="color" value="' + (d.customPaint || PAINTS[d.paint][1]) + '"><button type="button" class="chip" data-a="cp-on">Use custom</button><button type="button" class="chip" data-a="cp-off">Clear</button></div></div>';
         h += this.chipRow('Finish', 'finish', FINISHES, function (i) { return COST.finish[i]; }, function (f) { return f.name; });
@@ -241,15 +254,15 @@ const UI = {
         return '<div class="opt"><div class="lab">' + label + '</div><div class="sw">' + list.map(function (it, i) { return '<button type="button" aria-label="' + esc(nameFn(it, i)) + '" class="' + (dr[key] === i ? 'on' : '') + '" style="background:' + hexFn(it) + '" data-a="drv" data-k="' + key + '" data-v="' + i + '"></button>'; }).join('') + '</div></div>';
       }, ch = function (label, key, list) { return '<div class="opt"><div class="lab">' + label + '</div><div class="chips">' + list.map(function (it, i) { return '<button type="button" class="chip' + (dr[key] === i ? ' on' : '') + '" data-a="drv" data-k="' + key + '" data-v="' + i + '">' + esc(it) + '</button>'; }).join('') + '</div></div>'; };
       h += '<div class="opt"><div class="lab">Name</div><input id="g-name" class="textin" maxlength="14" value="' + esc(dr.name) + '" autocomplete="off"></div>' + sw('Skin', 'skin', SKIN_TONES, function (x) { return x; }, function (x, i) { return 'Skin ' + (i + 1); }) +
-        ch('Hair style', 'hair', HAIR_STYLES) + sw('Hair colour', 'hairColor', HAIR_COLORS, function (x) { return x; }, function (x, i) { return 'Hair ' + (i + 1); }) + sw('Race suit', 'suit', SUIT_COLORS, function (x) { return x; }, function (x, i) { return 'Suit ' + (i + 1); }) +
-        ch('Helmet', 'helmet', HELMETS) + sw('Helmet colour', 'helmetColor', HELMET_COLORS, function (x) { return x; }, function (x, i) { return 'Helmet ' + (i + 1); });
-      h += '<div class="hint">Driver changes are free and saved automatically.</div>';
+        ch('Hair style', 'hair', HAIR_STYLES) + sw('Hair colour', 'hairColor', HAIR_COLORS, function (x) { return x; }, function (x, i) { return 'Hair ' + (i + 1); }) + ch('Outfit', 'outfit', DRIVER_OUTFITS) + sw('Outfit colour', 'suit', SUIT_COLORS, function (x) { return x; }, function (x, i) { return 'Suit ' + (i + 1); }) +
+        ch('Helmet', 'helmet', HELMETS) + sw('Helmet colour', 'helmetColor', HELMET_COLORS, function (x) { return x; }, function (x, i) { return 'Helmet ' + (i + 1); }) + ch('Accessory', 'accessory', DRIVER_ACCESSORIES);
+      h += '<div class="hint">Your appearance is used in the garage and on foot. Changes are saved automatically. Clear-frame glasses work with a cap or no helmet.</div>';
     }
     el.innerHTML = h; if (keepScroll) el.scrollTop = st;
   },
   carCard: function (id, mine) {
     const c = CARS[id], g = this.g, own = !!SAVE.owned[id], pips = Math.ceil(c.tier / 2);
-    return '<button type="button" class="cc' + (g.id === id ? ' on' : '') + '" data-a="pick" data-v="' + id + '"><span class="mk">' + esc(c.make) + ' · ' + c.cls + '</span><span class="md">' + esc(c.model) + '</span>' +
+    return '<button type="button" class="cc' + (c.edition ? ' new-car' : '') + (g.id === id ? ' on' : '') + '" data-a="pick" data-v="' + id + '"><span class="mk">' + esc(c.make) + ' · ' + c.cls + '</span><span class="md">' + esc(c.model) + '</span>' +
       '<span class="pips">' + [1, 2, 3, 4, 5].map(function (p) { return '<i class="' + (p <= pips ? 'f' : '') + '"></i>'; }).join('') + '<span>' + (own ? (SAVE.current === id && mine ? 'DRIVING' : 'OWNED') : cr(c.price)) + '</span></span></button>';
   },
   garageAct: function (a, k, v) {
@@ -264,7 +277,11 @@ const UI = {
     if (a === 'drv') { SAVE.driver[k] = v; persist(); Garage.refresh(); this.renderBody(true); return; }
     if (!this.isOwned()) return;
     const d = g.draft;
-    if (a === 'set') { d[k] = v; if (k === 'paint') d.customPaint = null; }
+    if (a === 'look') {
+      const draft=garageLookDraft(d,v); if (!draft) return;
+      // Garage keeps a live reference to the draft, so update it in place.
+      Object.assign(d,draft);
+    } else if (a === 'set') { d[k] = v; if (k === 'paint') d.customPaint = null; }
     else if (a === 'perf') { if (v < SAVE.owned[g.id].perf[k]) return; d.perf[k] = v; }
     else if (a === 'cp-on') { const e = $('g-cpaint'); d.customPaint = e ? e.value : PAINTS[d.paint][1]; }
     else if (a === 'cp-off') d.customPaint = null;
@@ -297,14 +314,14 @@ document.addEventListener('click', function (e) {
   const b = e.target.closest('#g-foot [data-a]'); if (!b) return; const a = b.dataset.a, g = UI.g;
   if (a === 'buy') { if (buyCar(g.id)) { g.draft = clone(SAVE.owned[g.id]); Garage.show(g.id, g.draft); g.tab = 'cars'; UI.renderGarage(); Sound.cash(); } }
   else if (a === 'revert') { g.draft = clone(SAVE.owned[g.id]); Garage.show(g.id, g.draft); UI.renderBody(true); UI.renderStats(); UI.renderFoot(); }
-  else if (a === 'apply') { if (applyDraft(g.id, g.draft)) { g.draft = clone(SAVE.owned[g.id]); UI.renderBody(true); UI.renderStats(); UI.renderFoot(); Sound.cash(); } }
+  else if (a === 'apply') { if (applyDraft(g.id, g.draft)) { g.draft = clone(SAVE.owned[g.id]); Garage.show(g.id, g.draft); UI.renderBody(true); UI.renderStats(); UI.renderFoot(); Sound.cash(); } }
   else if (a === 'exit') UI.garageExit();
 });
 
 /* ----- full map ----- */
 UI.openMap = function () {
   showEl('scr-map', true); this.bigSel = null; this.bmInfo();
-  const cv = $('bigmap'), S = Math.floor(Math.min(window.innerWidth * 0.94, window.innerHeight * 0.74, 760)); cv.width = cv.height = S; cv.style.width = cv.style.height = S + 'px'; this.bigS = S;
+  const cv = $('bigmap'), S = Math.floor(Math.min(window.innerWidth * 0.94, window.innerHeight * 0.74, 760)); cv.width = cv.height = S; cv.style.width = cv.style.height = S + 'px'; this.bigS = S; this.drawBigMap();
 };
 UI.closeMap = function () { showEl('scr-map', false); };
 UI.bmInfo = function () {
@@ -323,6 +340,7 @@ UI.drawBigMap = function () {
   c.clearRect(0, 0, S, S); c.drawImage(W.mapCanvas, 0, 0, S, S);
   this.bigPins = this.pinsFor();
   this.bigPins.forEach(function (p) { c.fillStyle = p.col; c.strokeStyle = '#000'; c.lineWidth = 1.5; c.beginPath(); c.arc(tx(p.x), tx(p.z), p.r, 0, 6.2832); c.fill(); c.stroke(); });
+  const objective = Game.missionTarget(); if (objective && !Game.ev) { c.fillStyle = '#5ee6d4'; c.strokeStyle = '#102321'; c.lineWidth = 2; c.beginPath(); c.arc(tx(objective.x),tx(objective.z),7,0,6.2832); c.fill(); c.stroke(); }
   const sel = this.bigSel; if (sel) { c.strokeStyle = '#fff'; c.lineWidth = 2; c.beginPath(); c.arc(tx(sel.x), tx(sel.z), 11, 0, 6.2832); c.stroke(); }
   if (Game.wp) { c.fillStyle = '#ff5a64'; c.beginPath(); c.arc(tx(Game.wp.x), tx(Game.wp.z), 6, 0, 6.2832); c.fill(); c.strokeStyle = '#fff'; c.lineWidth = 2; c.stroke(); }
   c.save(); c.translate(tx(v.x), tx(v.z)); c.rotate(-v.h + Math.PI); c.rotate(0); c.fillStyle = '#fff'; c.strokeStyle = '#000'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(0, -9); c.lineTo(6, 8); c.lineTo(0, 4); c.lineTo(-6, 8); c.closePath(); c.fill(); c.stroke(); c.restore();
@@ -331,5 +349,5 @@ UI.bigClick = function (e) {
   const W = Game.W; if (!W) return; const cv = $('bigmap'), r = cv.getBoundingClientRect(), mx = (e.clientX - r.left) * (cv.width / r.width), my = (e.clientY - r.top) * (cv.height / r.height), k = this.bigS / (W.mapExt * 2);
   let best = null, bd = 16; this.bigPins.forEach(function (p) { const d = Math.hypot((p.x + W.mapExt) * k - mx, (p.z + W.mapExt) * k - my); if (d < bd) { bd = d; best = p; } });
   this.bigSel = best || { x: mx / k - W.mapExt, z: my / k - W.mapExt, name: 'Waypoint', sub: 'Custom location' };
-  this.bmInfo();
+  this.bmInfo(); this.drawBigMap();
 };

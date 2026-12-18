@@ -1,0 +1,14 @@
+'use strict';
+const assert=require('node:assert/strict');
+const lane=require('../src/pitlane');
+let s=lane.initial();
+lane.step(s,{},.2);assert.equal(s.time,0);
+for(let i=0;i<200;i++)lane.step(s,{go:true,left:true},.025);
+assert.equal(s.x,.075);assert(s.z>0);
+for(let i=0;i<2000&&!s.done;i++)lane.step(s,{go:true},.025);
+assert(s.done);assert.equal(s.z,lane.goal);assert(Number.isFinite(s.time));
+s=lane.initial();
+for(let i=0;i<900&&!s.hit;i++)lane.step(s,{go:true},.016);
+assert(s.hit>0&&s.passed.has(0));
+const v=s.v;lane.step(s,{brake:true},.03);assert(s.v<v);
+console.log('Pit Lane: start, steering bounds, finish, traffic contact, brake OK');

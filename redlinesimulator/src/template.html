@@ -1,4 +1,9 @@
-<title>Redline Garage</title>
+<!doctype html>
+<html lang="en">
+<head>
+<title>Red Line Simulator</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Red Line Simulator. Open-world driving, garage tuning and racing events.">
 <meta charset="utf-8">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0d12'/%3E%3Cpath d='M10 44 L22 20 H40 L52 34 V44 Z' fill='%23ffb020'/%3E%3Crect x='10' y='40' width='44' height='4' fill='%23e10600'/%3E%3C/svg%3E">
 <meta name="claude:viewport-fit-sides" content="cover">
@@ -269,23 +274,80 @@ body.touch .hud-mid { bottom: 34%; }
 .menu-btns .btn[hidden] { display: none; }
 .menu-btns .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 #md-auth .dlg { max-width: 360px; }
+
+
+/* Red Line interface revision; existing bindings and screen IDs stay intact. */
+:root{--bg:#0c0d0f;--panel:rgba(17,19,23,.93);--panel-solid:#14161a;--line:#ffffff28;--fg:#f6f5f2;--dim:#bbc0c7;--accent:#ff564f;--accent-ink:#170705;--cyan:#a9eafb;--good:#a0edb7}
+[hidden]{display:none!important}
+#scr-menu{isolation:isolate;overflow:auto;gap:18px;padding-top:max(22px,env(safe-area-inset-top));padding-bottom:max(20px,env(safe-area-inset-bottom));--gutter-l:max(24px,4.2vw,env(safe-area-inset-left));--gutter-r:max(24px,4.2vw,env(safe-area-inset-right))}
+#scr-menu::before{position:fixed;inset:0;z-index:-1;content:"";background:linear-gradient(90deg,#08090bf2 0%,#0b0c0ee6 27%,#090a0d76 55%,transparent 77%),linear-gradient(0deg,#07080adc,transparent 32%);pointer-events:none}
+.menu-mast{display:flex;justify-content:space-between;align-items:center;flex:0 0 auto;border-bottom:1px solid var(--line);padding-bottom:15px;gap:12px}
+.brand{font-size:clamp(15px,2.1vw,25px);letter-spacing:-.04em}
+.brand i{height:17px;width:25px;position:relative;background:transparent;transform:none}
+.brand i::before,.brand i::after{content:"";position:absolute;height:100%;width:7px;background:var(--accent);transform:skewX(-22deg);left:5px}.brand i::after{left:16px;opacity:.65}
+.menu-main{margin:0;gap:6px;flex:0 0 auto}
+.menu-main h1{font-size:clamp(32px,6.4vw,94px);line-height:.92;margin:5px 0 11px;letter-spacing:-.082em}
+.menu-lede{max-width:34ch;color:var(--dim);font:600 clamp(15px,1.6vw,21px)/1.26 var(--data);margin:0 0 13px}
+.menu-btns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:min(550px,100%);gap:8px}
+.menu-btns .btn{text-align:left;padding:10px 12px;min-width:0;min-height:42px;gap:7px;line-height:1.05;background:#121518d9;border-color:#ffffff36;border-radius:7px;font-size:15px;letter-spacing:.03em}
+.menu-btns .btn:hover:not(:disabled){background:#292225;border-color:#ff7a73}
+.menu-btns #m-login,.menu-btns #m-play,.menu-btns #m-lock-note,.menu-btns #m-mp-note{grid-column:1/-1}
+.menu-btns #m-play,.menu-btns #m-login{min-height:49px;border-left:4px solid var(--accent);font-size:18px}
+.menu-btns #m-play:not(:disabled),.menu-btns #m-login:not(:disabled){background:var(--accent);color:var(--accent-ink);border-color:#ff7a73}
+.menu-btns #m-play:hover:not(:disabled),.menu-btns #m-login:hover:not(:disabled){background:#ff8982;color:#170705}
+.menu-btns .mp-note:empty{display:none}
+.live-bell{position:relative}.live-bell svg{width:16px;height:16px;flex:none;vertical-align:middle}
+.live-bell.new-session::after{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#80edab;box-shadow:0 0 10px #80edab;position:absolute;top:3px;right:3px}
+#live-details{line-height:1.55;color:var(--dim);overflow-wrap:anywhere}#live-details b{color:var(--fg)}
+.menu-stats{gap:0!important;margin-top:13px;padding:8px 0!important;border:0!important;min-width:min(260px,100%);background:none!important}
+.menu-stats>div{padding:0 16px;border-left:2px solid var(--line)}.menu-stats>div:first-child{border-color:var(--accent)}
+.menu-foot{width:100%;flex:0 0 auto;align-items:end;border-top:1px solid var(--line);padding-top:12px;gap:8px 18px}.keys{line-height:1.8}
+.panel,.mapwrap{border-radius:12px;box-shadow:0 16px 45px #0004}.g-panel,.dlg,.res{border-top:3px solid var(--accent)}
+.tabs button:focus-visible,.btn:focus-visible{outline-offset:-3px}
+.hud-card{border-radius:7px;border-bottom:2px solid var(--accent)}.speedo{background:linear-gradient(90deg,#0b0e12ed,#0b0e127b);border:1px solid var(--line);border-left:4px solid var(--accent);padding:10px 14px 12px;border-radius:8px;min-width:135px}
+.speedo .big{letter-spacing:-.05em}.btn{border-radius:7px}
+#pitlane{position:fixed;inset:0;z-index:65;background:#0d1016;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:10px;padding:max(12px,env(safe-area-inset-top)) clamp(10px,4vw,45px) max(10px,env(safe-area-inset-bottom));touch-action:none}
+.pitbar,.pit-actions{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.pitbar p{margin:4px 0 0;color:var(--dim);font-size:15px}
+.pitstage{min-height:0;position:relative;border:1px solid var(--line);border-radius:11px;overflow:hidden;background:#18212a}
+#pit-canvas{width:100%;height:100%;display:block}
+.pit-tel{position:absolute;top:10px;left:10px;display:flex;gap:7px;flex-wrap:wrap;pointer-events:none}
+.pit-tel span{padding:4px 8px;border-radius:5px;background:#11151cee;color:#fff;font:700 14px/1.25 var(--data);letter-spacing:.04em}
+.pit-actions button{min-height:44px;touch-action:none;padding:6px 13px}
+.pit-keys{color:var(--dim);font-size:14px;flex:1}
+@media(max-width:620px){#scr-menu{gap:13px;--gutter-l:14px;--gutter-r:14px}.menu-main h1{font-size:clamp(29px,9vw,55px)}.menu-mast .eyebrow{display:none}.menu-btns .btn{font-size:14px}.menu-foot .cardcar{display:none}.menu-foot .keys{font-size:13px}.pit-keys{display:none}}
+@media(max-height:560px){#scr-menu{padding-top:10px;padding-bottom:9px}.menu-mast{padding-bottom:7px}.menu-main h1{font-size:clamp(27px,6vw,55px);margin:2px 0 3px}.menu-lede,.menu-foot .keys{display:none}.menu-btns .btn{min-height:34px;padding-block:6px}.menu-stats{margin-top:3px}.menu-foot{padding-top:5px}}
+@media(prefers-reduced-motion:reduce){.btn,.panel,.live-dot{transition:none!important;animation:none!important}}
+
+#h-mission{position:absolute;top:max(84px,env(safe-area-inset-top));left:var(--gutter-l);padding:7px 11px;background:#142023ed;border:1px solid #5ee6d46a;border-left:3px solid #5ee6d4;border-radius:6px;pointer-events:none}
+#h-mission strong{display:block;letter-spacing:.02em;color:#b3fff4;font-size:16px}#h-mission span{color:#e7f0f0;font-size:14px}
+@media(max-width:620px){#h-mission{top:max(73px,env(safe-area-inset-top));padding:4px 7px}#h-mission strong{font-size:14px}#h-mission span{font-size:13px}}
+.arriving{border:1px solid #ff6c6369;border-radius:8px;padding:8px;background:#36202452}.arriving .lab{color:#ff9d95}.cc.new-car .mk{color:#f5b1ab}
+#scr-hud.cockpit-active .hud-bot{opacity:0}
+.test-modes{display:none}.test-garage .test-modes{display:block;color:#afeee1}
+.test-modes a{color:inherit;text-decoration:underline;text-underline-offset:3px}
 </style>
+</head>
+<body>
 
 <canvas id="gl" aria-label="3D view"></canvas>
 <div class="loading" id="loading"><i></i>Loading</div>
 
 <section class="screen" id="scr-menu" hidden>
-  <div class="brand"><i></i>Redline Garage</div>
+  <header class="menu-mast"><div class="brand"><i></i>Red Line Simulator</div><span class="eyebrow">Open-world driving</span></header>
   <div class="menu-main">
-    <div class="eyebrow">60 cars &middot; 6 open worlds &middot; <b>earn, buy, tune</b></div>
-    <h1>Drive it.<br><span>Own it.</span></h1>
+    <div class="eyebrow">69 cars &middot; 7 open worlds &middot; <b>earn, buy, tune</b></div>
+    <h1>Built to<br><span>be driven.</span></h1>
+    <p class="menu-lede">Tune your ride, choose a world and make the road yours.</p>
+    <p class="eyebrow test-modes">Test wallet · local only · <a href="./">Return to normal mode</a></p>
     <div class="menu-btns">
-      <button class="btn primary big" id="m-login" type="button" hidden>Log in or create account <span>&rarr;</span></button>
+      <button class="btn primary big" id="m-login" type="button" hidden>Log in or create account</button>
       <div class="mp-note" id="m-lock-note" role="status"></div>
-      <button class="btn big" id="m-play" type="button">Drive <span>&rarr;</span></button>
+      <button class="btn big" id="m-play" type="button">Start driving</button>
       <button class="btn" id="m-garage" type="button">Garage &amp; Dealership</button>
       <button class="btn" id="m-mp" type="button">Multiplayer · shared world <span class="live-dot"></span></button>
       <button class="btn ghost" id="m-mp-cfg" type="button">Server &amp; room settings</button>
+      <button class="btn ghost live-bell" id="m-live-bell" type="button" aria-haspopup="dialog" hidden>Live sessions <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></button>
       <div class="mp-note" id="m-mp-note" role="status"></div>
       <button class="btn" id="m-travel" type="button">Travel &middot; <span id="m-map" style="color:var(--dim)">-</span></button>
       <button class="btn ghost" id="m-settings" type="button">Settings</button>
@@ -296,7 +358,7 @@ body.touch .hud-mid { bottom: 34%; }
     </div>
   </div>
   <div class="menu-foot">
-    <div class="keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> drive &middot; <kbd>Space</kbd> handbrake &middot; <kbd>Shift</kbd> nitro &middot; <kbd>E</kbd> start event &middot; <kbd>M</kbd> map &middot; <kbd>G</kbd> garage &middot; <kbd>R</kbd> reset &middot; <kbd>C</kbd> camera</div>
+    <div class="keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> drive &middot; <kbd>Space</kbd> handbrake &middot; <kbd>Shift</kbd> nitro &middot; <kbd>E</kbd> interact &middot; <kbd>M</kbd> map &middot; <kbd>G</kbd> garage &middot; <kbd>R</kbd> reset &middot; <kbd>C</kbd> camera</div>
     <div class="cardcar"><div class="eyebrow">Current ride</div><div class="n" id="m-car">-</div><div class="mp-note" id="m-models"></div></div>
   </div>
 </section>
@@ -306,6 +368,7 @@ body.touch .hud-mid { bottom: 34%; }
     <div>
       <div class="brand"><i></i>Garage</div>
       <div class="wallet" id="g-money" style="margin-top:8px">0 CR</div>
+      <div class="eyebrow test-modes">Test wallet · no live purchases</div>
       <div class="hint" style="margin-top:6px">Drag to orbit &middot; scroll or pinch to zoom</div>
     </div>
     <div class="panel stats" id="g-stats"></div>
@@ -341,9 +404,10 @@ body.touch .hud-mid { bottom: 34%; }
     <div class="hud-right">
       <canvas id="mini" class="panel" width="300" height="300"></canvas>
       <div class="panel hud-card" id="c-wp" hidden style="padding:4px 12px"><span class="k">Waypoint</span><span class="v" id="h-wp" style="font-size:20px">0 m</span></div>
-      <div class="hud-btns"><button class="btn" id="h-btn-chat" type="button" hidden>Chat</button><button class="btn" id="h-btn-map" type="button">Map</button><button class="btn" id="h-btn-pause" type="button">Pause</button></div>
+      <div class="hud-btns"><button class="btn live-bell" id="h-live-bell" type="button" aria-label="Live sessions" aria-haspopup="dialog" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></button><button class="btn" id="h-btn-chat" type="button" hidden>Chat</button><button class="btn" id="h-btn-camera" type="button" aria-label="Cycle driving camera" aria-pressed="false">Camera</button><button class="btn" id="h-btn-map" type="button">Map</button><button class="btn" id="h-btn-pause" type="button">Pause</button></div>
     </div>
   </div>
+  <div id="h-mission" hidden><strong id="mission-title"></strong><span id="mission-detail"></span></div>
   <div class="hud-bot">
     <div class="speedo">
       <div><span class="big" id="h-spd">0</span><span class="u" id="h-unit">KM/H</span></div>
@@ -382,7 +446,7 @@ body.touch .hud-mid { bottom: 34%; }
       </div>
     </div>
     <canvas id="bigmap" width="600" height="600"></canvas>
-    <div class="legend"><span><i style="background:#ffb020"></i>Circuit</span><span><i style="background:#27d3ff"></i>Sprint</span><span><i style="background:#c98bff"></i>Time attack</span><span><i style="background:#5fe08a"></i>Speed trap</span><span><i style="background:#ff5a64"></i>Waypoint</span></div>
+    <div class="legend"><span><i style="background:#ffb020"></i>Circuit</span><span><i style="background:#27d3ff"></i>Sprint</span><span><i style="background:#c98bff"></i>Time attack</span><span><i style="background:#5fe08a"></i>Speed trap</span><span><i style="background:#ff5a64"></i>Waypoint</span><span><i style="background:#5ee6d4"></i>Mission</span></div>
   </div>
 </section>
 
@@ -398,6 +462,18 @@ body.touch .hud-mid { bottom: 34%; }
     </div>
   </div>
 </section>
+
+<div class="modal" id="md-live-sessions" role="dialog" aria-modal="true" aria-labelledby="live-heading" hidden>
+  <div class="dlg panel"><h2 id="live-heading">Live sessions</h2>
+    <p id="live-state" role="status">Checking…</p>
+    <div id="live-details" hidden>
+      <div>Map: <b id="live-map"></b> · Room: <b id="live-room"></b></div>
+      <div>Server: <b id="live-server"></b></div>
+      <div>Ends at <b id="live-expiry"></b> (your local time)</div>
+    </div>
+    <div class="btns"><button class="btn primary" id="live-join" type="button" hidden>Join session</button><button class="btn ghost" id="live-close" type="button">Close</button></div>
+  </div>
+</div>
 
 <div class="modal" id="md-mp" hidden>
   <div class="dlg panel"><h2>Multiplayer</h2>
@@ -437,20 +513,21 @@ body.touch .hud-mid { bottom: 34%; }
 
 <div class="modal" id="md-settings" hidden style="z-index:26">
   <div class="dlg panel"><h2>Settings</h2>
-    <div class="row opt"><div class="lab">Graphics</div><div class="chips" id="s-q"></div></div>
+    <div class="row opt"><div class="lab">Graphics</div><div class="chips" id="s-q"></div></div><p class="hint">Low (small PC): lower 3D resolution, no bloom or shadows, and fewer map redraws. Driving, traffic settings and missions stay the same.</p>
     <div class="row opt"><div class="lab">Traffic</div><div class="chips" id="s-traf"></div></div>
     <div class="row opt"><div class="lab">Day and night cycle</div><div class="chips" id="s-day"></div></div>
     <div class="row opt"><div class="lab">Set time of day</div><div class="chips" id="s-time"></div></div>
     <div class="row opt"><div class="lab">Sound</div><div class="chips" id="s-snd"></div></div>
     <div class="row opt"><div class="lab">Speed units</div><div class="chips" id="s-un"></div></div>
     <div class="row opt"><div class="lab">Camera</div><div class="chips" id="s-cam"></div></div>
+    <div class="row opt"><div class="lab">Driving handling</div><div class="chips" id="s-handling"></div><p class="hint">Weighted: more chassis lean, progressive steering, and slower grip recovery.</p></div>
     <div class="row opt"><div class="lab">Saved data</div><div class="chips"><button class="chip" id="s-reset" type="button">Erase all progress</button></div></div>
     <div class="btns"><button class="btn primary" id="s-close" type="button">Done</button></div>
   </div>
 </div>
 
 <div class="modal" id="fatal" hidden style="z-index:60">
-  <div class="dlg panel"><h2>Can't start</h2><p style="margin:0;color:var(--dim)"></p></div>
+  <div class="dlg panel"><h2>3D view unavailable</h2><p style="margin:0;color:var(--dim)"></p><div class="btns"><button type="button" class="btn primary" id="pit-open">Play 2D practice</button><button type="button" class="btn" id="pit-retry">Reload 3D</button></div></div>
 </div>
 
 <div class="modal" id="md-auth" hidden>
@@ -464,4 +541,11 @@ body.touch .hud-mid { bottom: 34%; }
   </div>
 </div>
 <div class="acct-bar" id="acct-bar" hidden><span id="acct-name"></span><button class="btn ghost" id="acct-out">Log out</button></div>
+<section id="pitlane" aria-label="Pit Lane practice" hidden>
+  <header class="pitbar"><div><div class="brand"><i></i>Pit Lane Practice</div><p>2D sprint · Hold Gas and steer around traffic.</p></div><button type="button" class="btn" id="pit-close">Exit</button></header>
+  <div class="pitstage"><canvas id="pit-canvas" role="img" aria-label="Top-down practice road"></canvas><div class="pit-tel"><span id="pit-speed">0 km/h</span><span id="pit-dist">0 / 500 m</span><span id="pit-time">0.0 s</span><span id="pit-result" role="status">Ready</span></div></div>
+  <div class="pit-actions"><button class="btn" type="button" data-pit="left" aria-label="Steer left">Left</button><button class="btn" type="button" data-pit="right" aria-label="Steer right">Right</button><span class="pit-keys">W / ↑ accelerate · S / ↓ brake · A / D steer</span><button class="btn" type="button" data-pit="brake">Brake</button><button class="btn primary" type="button" data-pit="go">Gas</button><button class="btn" type="button" id="pit-restart">Reset</button></div>
+</section>
 <!--SCRIPTS-->
+</body>
+</html>

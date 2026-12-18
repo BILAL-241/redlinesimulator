@@ -14,7 +14,7 @@ const r = JSON.parse(vm.runInContext(`
   const out = { built: 0, draws: 0, tris: 0, bad: [] };
   CARS.forEach(function (car) {
     for (let k = 0; k < 3; k++) {
-      const p = sanitizeMods({ paint: rnd(16), finish: rnd(4), wheelStyle: rnd(5), wheelColor: rnd(7), spoiler: rnd(5), stance: rnd(4), tint: rnd(4), stripe: rnd(5), stripeColor: rnd(5), underglow: rnd(6), perf: { engine: rnd(4), tires: 0, brakes: rnd(4), nitro: 0 } });
+      const p = k === 0 && car.sunsetClassic ? defaultMods(car.id) : sanitizeMods({ paint: rnd(PAINTS.length), finish: rnd(4), wheelStyle: rnd(5), wheelColor: rnd(7), spoiler: rnd(5), stance: rnd(4), tint: rnd(4), stripe: rnd(5), stripeColor: rnd(5), underglow: rnd(6), perf: { engine: rnd(4), tires: 0, brakes: rnd(4), nitro: 0 } });
       p.driver = defaultDriver(); p.driver.helmet = rnd(4); p.driver.hair = rnd(6);
       try {
         const g = buildCarMesh(car, p, { low: k === 2 });
@@ -26,6 +26,16 @@ const r = JSON.parse(vm.runInContext(`
         const paint = g.getObjectByName('m_paint'); const pa = paint.geometry.attributes, c = new THREE.Vector3(0, 0.6, 0); let inward = 0, tot = 0;
         for (let i = 0; i < pa.position.count; i += 7) { const v = new THREE.Vector3().fromBufferAttribute(pa.position, i), nn = new THREE.Vector3().fromBufferAttribute(pa.normal, i); if (v.y > 0.25 && v.y < 1.5 && Math.abs(v.z) < 1.8) { tot++; if (nn.dot(v.clone().sub(c)) < -0.05) inward++; } }
         if (tot && inward / tot > 0.25) out.bad.push(car.name + ' normals inward ' + inward + '/' + tot);
+        if (car.sunsetClassic) {
+          const api=g.userData.api;
+          if(!g.getObjectByName('m_head') || !g.getObjectByName('m_tail') || api.wheels.length!==4) out.bad.push(car.name+' missing lamps or wheels');
+          for (const o of api.body.children.filter(o=>o.name.indexOf('m_')===0)){
+            if(o.geometry.attributes.position.array.some(v=>!Number.isFinite(v)))out.bad.push(car.name+' nonfinite '+o.name);
+          }
+          if (car.edition==='bayside' && (!g.getObjectByName('m_upholstery') || !g.getObjectByName('m_glass'))) out.bad.push('convertible interior or windshield missing');
+          if (car.edition==='imperial' && !(api.dims.L>5.2 && api.dims.roof>1.38)) out.bad.push('cruiser proportions');
+          if (car.edition==='corsaire' && !(api.dims.L<4.85 && api.dims.roof<1.25)) out.bad.push('wedge proportions');
+        }
         out.built++; out.draws += n; out.tris += tris;
       } catch (e) { out.bad.push(car.name + ' threw ' + e.message + ' ' + (e.stack || '').split('\\n')[1]); }
     }

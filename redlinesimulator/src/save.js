@@ -3,11 +3,16 @@
    SAVE + ECONOMY: money, owned cars, per-car mods, settings
    ============================================================ */
 
-const SAVE_KEY = 'rg2_save';
-const settings = Object.assign({ quality: 'auto', sound: true, units: 'kmh', camera: 0, daySpeed: 1, traffic: 1 }, store.get('rg2_settings', {}));
-function saveSettings() { store.set('rg2_settings', settings); }
+// The test wallet is opt-in, local, and disabled in normal builds.
+const TEST_GARAGE = window.TEST_GARAGE_PREVIEW === true && new URLSearchParams(window.location.search).get('garage') === 'test';
+const START_CREDITS = TEST_GARAGE ? 10_000_000 : 12_000;
+const SAVE_KEY = TEST_GARAGE ? 'rg2_test_garage_save' : 'rg2_save';
+const SETTINGS_KEY = TEST_GARAGE ? 'rg2_test_garage_settings' : 'rg2_settings';
+const settings = Object.assign({ quality: 'auto', sound: true, units: 'kmh', camera: 0, daySpeed: 1, traffic: 1, handling: 'arcade' }, store.get(SETTINGS_KEY, {}));
+if (settings.handling !== 'weighted') settings.handling = 'arcade';
+function saveSettings() { store.set(SETTINGS_KEY, settings); }
 
-const SAVE = { v: 2, money: 12000, current: STARTER_CAR, owned: {}, driver: defaultDriver(), map: 0, stats: { km: 0, wins: 0, races: 0, earned: 0, drift: 0, topKmh: 0 }, best: {}, trapsDone: {}, clock: {}, pos: null };
+const SAVE = { v: 2, money: START_CREDITS, current: STARTER_CAR, owned: {}, driver: defaultDriver(), map: 0, stats: { km: 0, wins: 0, races: 0, earned: 0, drift: 0, topKmh: 0 }, best: {}, trapsDone: {}, clock: {}, pos: null };
 
 function clampIdx(v, len, def) { v = Math.floor(Number(v)); return (isFinite(v) && v >= 0 && v < len) ? v : def; }
 
@@ -26,7 +31,7 @@ function sanitizeMods(m) {
 }
 
 function sanitizeSave() {
-  SAVE.money = isFinite(SAVE.money) ? Math.max(0, Math.floor(SAVE.money)) : 12000;
+  SAVE.money = isFinite(SAVE.money) ? Math.max(0, Math.floor(SAVE.money)) : START_CREDITS;
   const owned = {};
   Object.keys(SAVE.owned || {}).forEach(function (k) { const id = Number(k); if (CARS[id]) owned[id] = sanitizeMods(SAVE.owned[k]); });
   if (!Object.keys(owned).length) owned[STARTER_CAR] = defaultMods();
@@ -35,6 +40,7 @@ function sanitizeSave() {
   const dr = Object.assign(defaultDriver(), SAVE.driver || {});
   dr.hair = clampIdx(dr.hair, HAIR_STYLES.length, 0); dr.hairColor = clampIdx(dr.hairColor, HAIR_COLORS.length, 0);
   dr.skin = clampIdx(dr.skin, SKIN_TONES.length, 1); dr.suit = clampIdx(dr.suit, SUIT_COLORS.length, 0);
+  dr.outfit = clampIdx(dr.outfit, DRIVER_OUTFITS.length, 0); dr.accessory = clampIdx(dr.accessory, DRIVER_ACCESSORIES.length, 0);
   dr.helmet = clampIdx(dr.helmet, HELMETS.length, 1); dr.helmetColor = clampIdx(dr.helmetColor, HELMET_COLORS.length, 0);
   dr.name = String(dr.name || 'Driver').replace(/[<>&"]/g, '').slice(0, 14) || 'Driver';
   SAVE.driver = dr;
@@ -42,6 +48,8 @@ function sanitizeSave() {
   SAVE.stats = Object.assign({ km: 0, wins: 0, races: 0, earned: 0, drift: 0, topKmh: 0 }, SAVE.stats || {});
   SAVE.best = SAVE.best && typeof SAVE.best === 'object' ? SAVE.best : {};
   SAVE.trapsDone = SAVE.trapsDone && typeof SAVE.trapsDone === 'object' ? SAVE.trapsDone : {};
+  const missions = SAVE.missions || {};
+  SAVE.missions = Object.fromEntries(['first-shift','night-dispatch'].filter(id => missions[id] === true).map(id => [id,true]));
   SAVE.clock = SAVE.clock && typeof SAVE.clock === 'object' ? SAVE.clock : {};
   const ps = SAVE.pos; SAVE.pos = (ps && isFinite(ps.x) && isFinite(ps.z) && isFinite(ps.h) && ps.map === SAVE.map) ? { x: +ps.x, z: +ps.z, h: +ps.h, map: ps.map } : null;
 }
@@ -51,7 +59,7 @@ function sanitizeSave() {
   if (s && typeof s === 'object') Object.assign(SAVE, s);
   sanitizeSave();
 })();
-function persist() { store.set(SAVE_KEY, SAVE); if (typeof Account !== 'undefined') Account.scheduleUpload(); }
+function persist() { store.set(SAVE_KEY, SAVE); if (!TEST_GARAGE && typeof Account !== 'undefined') Account.scheduleUpload(); }
 
 /* ----- money ----- */
 function addMoney(n, why) {
@@ -129,7 +137,7 @@ function sellValue(carId) {
 }
 function buyCar(carId) {
   const c = CARS[carId]; if (!c || SAVE.owned[carId] || !canAfford(c.price)) return false;
-  addMoney(-c.price, 'buy'); SAVE.owned[carId] = defaultMods(); SAVE.current = carId; persist(); return true;
+  addMoney(-c.price, 'buy'); SAVE.owned[carId] = defaultMods(carId); SAVE.current = carId; persist(); return true;
 }
 function sellCar(carId) {
   if (!SAVE.owned[carId] || Object.keys(SAVE.owned).length < 2) return false;

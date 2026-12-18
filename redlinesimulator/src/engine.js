@@ -3,7 +3,7 @@
    ENGINE: renderer + post, input, audio, particles, showroom/garage view
    ============================================================ */
 
-const GL = { renderer: null, canvas: null, camera: null, q: 2, autoQ: 2, ready: false, fpsAcc: 0, fpsN: 0, goodSecs: 0, lastQ: 0, onRebuild: null, lost: false, exposure: 1, blur: 0, vig: 0.35, w: 1, h: 1, pr: 1 };
+const GL = { renderer: null, canvas: null, camera: null, q: 2, autoQ: 2, ready: false, fpsAcc: 0, fpsN: 0, goodSecs: 0, autoWait: 0, onRebuild: null, lost: false, exposure: 1, blur: 0, vig: 0.35, w: 1, h: 1, pr: 1 };
 
 function showFatal(msg) {
   const el = document.getElementById('fatal');
@@ -15,9 +15,22 @@ function qualityLevel() {
   if (settings.quality === 'high') return 2;
   return GL.autoQ;
 }
+function graphicsPixelRatio(q, width, height, deviceRatio) {
+  const dpr = Number.isFinite(deviceRatio) && deviceRatio > 0 ? deviceRatio : 1;
+  // Render fewer 3D pixels while leaving the HUD and menus at normal CSS resolution.
+  return q === 0 ? Math.min(dpr, 0.7, Math.max(0.35, Math.min(1600 / width, 900 / height))) :
+    Math.min(dpr, q === 1 ? 1.25 : 1.75);
+}
+function initialAutoQuality(w, nav) {
+  const cores = nav.hardwareConcurrency, memory = nav.deviceMemory;
+  if ((cores > 0 && cores <= 2) && (memory > 0 && memory <= 4)) return 0;
+  return w < 760 || /Mobi|Android/i.test(nav.userAgent || '') || (cores > 0 && cores <= 4) || (memory > 0 && memory <= 4) ? 1 : 2;
+}
+function resetAutoQualitySamples() { GL.fpsAcc = 0; GL.fpsN = 0; GL.goodSecs = 0; }
 function sizeGL() {
+  if (!GL.renderer) return;
   const w = Math.max(2, window.innerWidth), h = Math.max(2, window.innerHeight), q = GL.q, dpr = window.devicePixelRatio || 1;
-  GL.pr = q === 0 ? 1 : Math.min(dpr, q === 1 ? 1.25 : 1.75);
+  GL.pr = graphicsPixelRatio(q, w, h, dpr);
   GL.w = w; GL.h = h;
   GL.renderer.setPixelRatio(GL.pr); GL.renderer.setSize(w, h, false);
   if (Post.on) Post.resize(w, h, GL.pr);
@@ -33,9 +46,13 @@ function applyQuality(scene) {
   const q = qualityLevel(), was = GL.q; GL.q = q;
   GL.renderer.shadowMap.enabled = q > 0;
   const usePost = q >= 1;
-  if (usePost && !Post.on) { setPostMode(true); if (!Post.init(GL.renderer, new THREE.Scene(), GL.camera, GL.w, GL.h, GL.pr, q)) setPostMode(false); }
-  else if (!usePost && Post.on) setPostMode(false);
-  if (Post.on && Post.bloom) { Post.bloom.strength = q >= 2 ? 0.6 : 0.45; if (was !== q) Post.init(GL.renderer, new THREE.Scene(), GL.camera, GL.w, GL.h, GL.pr, q); }
+  // Low needs tone mapping and sRGB even on a cold start, before Post has ever run.
+  if (!usePost) setPostMode(false);
+  else if (!Post.on || was !== q) {
+    setPostMode(true);
+    if (!Post.init(GL.renderer, new THREE.Scene(), GL.camera, GL.w, GL.h, GL.pr, q)) setPostMode(false);
+  }
+  if (Post.on && Post.bloom) Post.bloom.strength = q >= 2 ? 0.6 : 0.45;
   sizeGL();
   if (GL.onQuality) GL.onQuality(q);
 }
@@ -45,7 +62,7 @@ function initGL() {
   catch (e) { showFatal('Your browser could not start 3D graphics. Enable hardware acceleration or try another browser.'); return false; }
   const r = GL.renderer;
   r.shadowMap.type = THREE.PCFSoftShadowMap; r.toneMappingExposure = 1.0;
-  GL.autoQ = (window.innerWidth < 760 || /Mobi|Android/i.test(navigator.userAgent)) ? 1 : 2;
+  GL.autoQ = initialAutoQuality(window.innerWidth, navigator);
   GL.camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.35, 7000);
   GL.w = window.innerWidth; GL.h = window.innerHeight;
   window.addEventListener('resize', sizeGL);
@@ -57,17 +74,27 @@ function initGL() {
 function glRender(scene, camera, exposure) {
   const r = GL.renderer;
   if (Post.on && Post.composer) {
-    Post.setCamera(scene, camera); Post.fin.uniforms.uExp.value = exposure; Post.fin.uniforms.uBlur.value = GL.blur; Post.fin.uniforms.uVig.value = GL.vig;
+    Post.setCamera(scene, camera); Post.fin.uniforms.uExp.value = exposure; Post.fin.uniforms.uBlur.value = GL.q >= 2 ? GL.blur : 0; Post.fin.uniforms.uVig.value = GL.vig;
     Post.composer.render();
   } else { r.toneMappingExposure = exposure; r.render(scene, camera); }
 }
 function autoQualityTick(dt) {
-  if (settings.quality !== 'auto') return;
+  if (settings.quality !== 'auto' || !Number.isFinite(dt) || dt <= 0) return;
+  // A suspended tab or load should not masquerade as sustained slow driving.
+  if (dt > 1) { resetAutoQualitySamples(); return; }
   GL.fpsAcc += dt; GL.fpsN++;
+  if (GL.fpsAcc >= 1.25 && GL.fpsN >= 8 && GL.fpsN / GL.fpsAcc < 24 && GL.autoQ > 0) {
+    GL.autoQ = 0; resetAutoQualitySamples(); GL.autoWait = 30; applyQuality(); return;
+  }
   if (GL.fpsAcc < 2.5) return;
-  const fps = GL.fpsN / GL.fpsAcc; GL.fpsAcc = 0; GL.fpsN = 0;
-  if (fps < 34 && GL.autoQ > 0) { GL.autoQ--; GL.goodSecs = -40; applyQuality(); }
-  else if (fps > 56) { GL.goodSecs += 2.5; if (GL.goodSecs > 18 && GL.autoQ < 2 && GL.lastQ !== GL.autoQ + 1) { GL.lastQ = GL.autoQ; GL.autoQ++; GL.goodSecs = 0; applyQuality(); } }
+  const span = GL.fpsAcc, fps = GL.fpsN / span; GL.fpsAcc = 0; GL.fpsN = 0;
+  GL.autoWait = Math.max(0, GL.autoWait - span);
+  if (fps < 34 && GL.autoQ > 0) {
+    GL.autoQ--; GL.goodSecs = 0; GL.autoWait = 30; applyQuality();
+  } else if (fps >= 55 && GL.autoWait === 0 && GL.autoQ < 2) {
+    GL.goodSecs += span;
+    if (GL.goodSecs >= 18) { GL.autoQ++; GL.goodSecs = 0; GL.autoWait = 12; applyQuality(); }
+  } else GL.goodSecs = 0;
 }
 
 /* ---------------- environment map (PMREM from a gradient sphere + softboxes) ---------------- */
@@ -140,8 +167,42 @@ const Input = {
 };
 
 /* ------------------------------ AUDIO ------------------------------ */
+const ENGINE_VOICE = {
+  Electric: { idle: 74, span: 190, harmonic: 2.38, cut: 410, level: .58, undertone: .22 },
+  Muscle:   { idle: 34, span: 77, harmonic: .50, cut: 250, level: 1.15, undertone: .85 },
+  Classic:  { idle: 36, span: 71, harmonic: .50, cut: 215, level: .96, undertone: .81 },
+  Utility:  { idle: 31, span: 70, harmonic: .50, cut: 200, level: 1.04, undertone: .90 },
+  Super:    { idle: 48, span: 108, harmonic: 1.51, cut: 375, level: .93, undertone: .46 },
+  Hyper:    { idle: 51, span: 126, harmonic: 1.66, cut: 405, level: 1, undertone: .43 }
+};
+const ENGINE_STANDARD = { idle: 42, span: 85, harmonic: .50, cut: 275, level: 1, undertone: .70 };
+
+function drivingAudioFrame(voice, v, throttle, driving) {
+  const rpm = clamp(v.rpm || 0, 0, 1), load = clamp(throttle || 0, 0, 1);
+  const k = clamp(Math.abs(v.vf || 0) / 54, 0, 1);
+  const off = !v.onRoad, electric = voice === ENGINE_VOICE.Electric;
+  const f = voice.idle + voice.span * (electric ? .92 * k + .08 * load : rpm);
+  const engine = driving ? (electric ? .018 + .035*k + .024*load : .025 + .043*load + .018*rpm) * voice.level : 0;
+  const skid = driving ? clamp(v.slip || 0, 0, 1) * Math.min(1, k * 4.5) * (off ? .038 : .061) : 0;
+  const road = driving ? Math.pow(k, .8) * (off ? .061 : .024) : 0;
+  return { f: f, overtone: f * voice.harmonic, engine: engine, second: engine * voice.undertone,
+    cut: voice.cut + (electric ? k * 510 : rpm * 780) + load * 345 + (v.boosting ? 215 : 0),
+    skid: skid, skidHz: off ? 510 : 1200 + 800*k, road: road, roadHz: off ? 290 + 360*k : 515 + 950*k };
+}
+
+const IMPACT_VOICE = {
+  car: { bass: 106, end: 49, band: 1050, q: .9, body: .27, debris: .23, life: .19 },
+  wall: { bass: 71, end: 34, band: 530, q: .6, body: .32, debris: .29, life: .23 },
+  pole: { bass: 208, end: 94, band: 1920, q: 2.4, body: .19, debris: .30, life: .30 }
+};
+function impactAudioFrame(kind, speed) {
+  const v = IMPACT_VOICE[kind] || IMPACT_VOICE.wall, power = Math.pow(clamp(speed / 24, 0, 1), .72);
+  return { bass: v.bass, end: v.end, band: v.band * (.76 + .24 * power), q: v.q,
+    body: v.body * power, debris: v.debris * power, life: v.life * (.60 + .40 * power) };
+}
+
 const Sound = {
-  ctx: null, ok: false,
+  ctx: null, ok: false, mixAt: -1, mixActive: false, mixClass: null,
   init: function () {
     if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
     try {
@@ -156,21 +217,36 @@ const Sound = {
       for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
       this.noise = c.createBufferSource(); this.noise.buffer = buf; this.noise.loop = true;
       this.nf = c.createBiquadFilter(); this.nf.type = 'bandpass'; this.nf.frequency.value = 700; this.nf.Q.value = 0.6;
-      this.ng = c.createGain(); this.ng.gain.value = 0; this.noise.connect(this.nf); this.nf.connect(this.ng); this.ng.connect(this.master); this.noise.start();
+      this.ng = c.createGain(); this.ng.gain.value = 0; this.noise.connect(this.nf); this.nf.connect(this.ng); this.ng.connect(this.master);
+      this.roadFilter = c.createBiquadFilter(); this.roadFilter.type = 'bandpass'; this.roadFilter.frequency.value = 400; this.roadFilter.Q.value = .75;
+      this.roadGain = c.createGain(); this.roadGain.gain.value = 0;
+      this.noise.connect(this.roadFilter); this.roadFilter.connect(this.roadGain); this.roadGain.connect(this.master); this.noise.start();
       this.ok = true;
     } catch (e) { this.ok = false; }
   },
   setMuted: function (m) { if (this.ok) this.master.gain.setTargetAtTime(m ? 0 : 0.3, this.ctx.currentTime, 0.05); },
-  update: function (rpm, throttle, slip, boost, active) {
+  update: function (vehicle, throttle, driving) {
     if (!this.ok) return;
-    const t = this.ctx.currentTime, f = 42 + rpm * 85;
-    this.o1.frequency.setTargetAtTime(f, t, 0.04); this.o2.frequency.setTargetAtTime(f * 0.5, t, 0.04);
-    const vol = active ? (0.03 + throttle * 0.035 + rpm * 0.02) : 0.0;
-    this.g1.gain.setTargetAtTime(vol, t, 0.05); this.g2.gain.setTargetAtTime(vol * 0.8, t, 0.05);
-    this.filter.frequency.setTargetAtTime(260 + rpm * 700 + throttle * 300 + (boost ? 250 : 0), t, 0.05);
-    this.ng.gain.setTargetAtTime(active ? clamp(slip, 0, 1) * 0.06 : 0, t, 0.05);
+    const t = this.ctx.currentTime, cls = vehicle.car.cls;
+    if (t < this.mixAt && this.mixClass === cls && this.mixActive === driving) return;
+    this.mixAt = t + 1 / 40; this.mixClass = cls; this.mixActive = driving;
+    const m = drivingAudioFrame(ENGINE_VOICE[cls] || ENGINE_STANDARD, vehicle, throttle, driving);
+    this.o1.frequency.setTargetAtTime(m.f, t, .035);
+    this.o2.frequency.setTargetAtTime(m.overtone, t, .04);
+    this.g1.gain.setTargetAtTime(m.engine, t, .05);
+    this.g2.gain.setTargetAtTime(m.second, t, .05);
+    this.filter.frequency.setTargetAtTime(m.cut, t, .055);
+    this.nf.frequency.setTargetAtTime(m.skidHz, t, .045);
+    this.ng.gain.setTargetAtTime(m.skid, t, .06);
+    this.roadFilter.frequency.setTargetAtTime(m.roadHz, t, .07);
+    this.roadGain.gain.setTargetAtTime(m.road, t, .08);
   },
-  silence: function () { if (this.ok) { const t = this.ctx.currentTime; this.g1.gain.setTargetAtTime(0, t, 0.05); this.g2.gain.setTargetAtTime(0, t, 0.05); this.ng.gain.setTargetAtTime(0, t, 0.05); } },
+  silence: function () {
+    if (!this.ok) return;
+    const t = this.ctx.currentTime;
+    [this.g1, this.g2, this.ng, this.roadGain].forEach(node => node.gain.setTargetAtTime(0, t, .05));
+    this.mixAt = -1;
+  },
   tone: function (f, type, vol, dur, f2) {
     if (!this.ok) return;
     try {
@@ -178,7 +254,18 @@ const Sound = {
       g.gain.value = vol; g.gain.setTargetAtTime(0, c.currentTime + dur * 0.5, dur * 0.3); o.connect(g); g.connect(this.master); o.start(); o.stop(c.currentTime + dur * 2);
     } catch (e) { /* ignore */ }
   },
-  thump: function (v) { this.tone(70, 'sine', clamp(v, 0.05, 0.5), 0.18); },
+  impact: function (kind, speed) {
+    if (!this.ok || !settings.sound || !Number.isFinite(speed) || speed < 1.2) return;
+    const c = this.ctx, t = c.currentTime, m = impactAudioFrame(kind, speed);
+    this.tone(m.bass, kind === 'pole' ? 'triangle' : 'sine', m.body, m.life * .67, m.end);
+    const crack = c.createBufferSource(), filter = c.createBiquadFilter(), volume = c.createGain();
+    crack.buffer = this.noise.buffer;
+    filter.type = 'bandpass'; filter.frequency.value = m.band; filter.Q.value = m.q;
+    volume.gain.value = m.debris; volume.gain.setTargetAtTime(0, t + .009, m.life * .21);
+    crack.connect(filter); filter.connect(volume); volume.connect(this.master);
+    crack.onended = function () { crack.disconnect(); filter.disconnect(); volume.disconnect(); };
+    crack.start(t, .08 + Math.random() * .38); crack.stop(t + m.life);
+  },
   beep: function (hi) { this.tone(hi ? 880 : 560, 'sine', 0.08, 0.2); },
   cash: function () { this.tone(880, 'triangle', 0.12, 0.12); setTimeout(() => this.tone(1320, 'triangle', 0.12, 0.2), 90); },
   win: function () { [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => this.tone(f, 'triangle', 0.14, 0.25), i * 110)); }

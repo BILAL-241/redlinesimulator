@@ -21,42 +21,49 @@ const Net = {
   },
   saveCfg: function () { store.set('rg.net', { url: this.url, room: this.room, host: window.location.host }); },
   quickJoin: function () {
+    if (TEST_GARAGE) return false;
     if (!this.defUrl && !this.url) { if (Game.toast) Game.toast('Multiplayer needs the game opened from its server address', true); return false; }
-    this.connect(this.url || this.defUrl, this.room || 'public'); return true;
+    const previous = this.temporary;
+    this.connect((previous ? previous.restoreURL : this.url) || this.defUrl, (previous ? previous.restoreRoom : this.room) || 'public'); return true;
   },
   online: function () { return this.status === 'on'; },
   count: function () { return Object.keys(this.remotes).length + 1; },
 
   /* ---- connection ---- */
-  connect: function (url, room) {
+  connect: function (url, room, opts) {
+    if (TEST_GARAGE) return;
     this.disconnect(true);
     url = String(url || '').trim(); room = String(room || 'public').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 16) || 'public';
     if (!/^wss?:\/\/.+/i.test(url)) { this.setStatus('off', 'Enter a server address that starts with ws:// or wss://'); return; }
-    this.url = url; this.room = room; this.saveCfg(); this.wantOn = true; this.failed = 0; this.wasOpen = false; this.open();
+    this.temporary = opts && opts.temporary ? {restoreURL:this.url,restoreRoom:this.room,targetMap:opts.map,expiresAt:opts.expiresAt} : null;
+    this.url = url; this.room = room; if (!this.temporary) this.saveCfg(); this.wantOn = true; this.failed = 0; this.wasOpen = false; this.open();
   },
   explain: function () {
     if (window.location.protocol === 'https:' && this.url.indexOf('ws://') === 0) return 'This page is https, so the address must start with wss://';
     return 'Could not reach the server at ' + this.url + '. Open the game from your server\'s https:// address (not the Claude link), and check the server is running (' + window.location.origin + '/health).';
   },
   open: function () {
+    if (this.temporary && this.temporary.expiresAt <= Date.now()) { this.disconnect(true); this.setStatus('off','This live session has ended.'); return; }
     const self = this; this.setStatus('connecting', 'Connecting to ' + this.url + ' ...');
-    let ws; try { ws = new WebSocket(this.url); } catch (e) { this.setStatus('off', 'Could not open that address.'); this.wantOn = false; return; }
+    let ws; try { ws = new WebSocket(this.url); } catch (e) { this.setStatus('off', 'Could not open that address.'); this.wantOn = false; this.restoreManualCfg(); return; }
     this.ws = ws;
-    ws.onopen = function () { self.retry = 0; self.failed = 0; self.wasOpen = true; self.setStatus('on', 'Connected. Room: ' + self.room); if (Game.W) self.joinWorld(); };
+    ws.onopen = function () { if (!self.temporary) self.retry = 0; self.failed = 0; self.wasOpen = true; self.setStatus('on', 'Connected. Room: ' + self.room); if (Game.W) self.joinWorld(); };
     ws.onmessage = function (e) { let m; try { m = JSON.parse(e.data); } catch (er) { return; } self.onMsg(m); };
     ws.onerror = function () { self.failed++; };
     ws.onclose = function () {
       if (self.ws !== ws) return; self.ws = null; self.joined = false; self.clearRemotes();
       if (self.wantOn && self.retry < 5) { self.retry++; self.setStatus('connecting', 'Connection lost. Retrying (' + self.retry + '/5) ...'); self.retryT = setTimeout(function () { if (self.wantOn) self.open(); }, 1000 * self.retry); }
-      else { const why = !self.wasOpen ? self.explain() : 'Connection lost. Offline play still works.'; self.wantOn = false; self.setStatus('off', why); if (Game.W && Game.toast) Game.toast('Multiplayer connection lost', true); }
+      else { const why = !self.wasOpen ? self.explain() : 'Connection lost. Offline play still works.'; self.wantOn = false; self.restoreManualCfg(); self.setStatus('off', why); if (Game.W && Game.toast) Game.toast('Multiplayer connection lost', true); }
     };
   },
   disconnect: function (silent) {
     this.wantOn = false; clearTimeout(this.retryT);
     const ws = this.ws; this.ws = null; this.joined = false; this.clearRemotes();
     if (ws) { try { ws.close(); } catch (e) { /* ignore */ } }
+    this.restoreManualCfg();
     this.setStatus('off', silent ? 'Not connected. Offline play still works.' : 'Disconnected.');
   },
+  restoreManualCfg: function () { const prev=this.temporary; if(!prev)return; this.temporary=null; this.url=prev.restoreURL; this.room=prev.restoreRoom; },
   setStatus: function (s, msg) {
     this.status = s; this.msg = msg || '';
     const note = $('m-mp-note'); if (note) note.textContent = s === 'on' ? 'Connected to the shared world.' : this.msg;
@@ -69,7 +76,8 @@ const Net = {
 
   /* ---- session hooks called by Game ---- */
   joinWorld: function () {
-    if (!this.online() || !Game.W) return;
+    if (!this.online() || !Game.W || (this.temporary && this.temporary.targetMap !== null && this.temporary.targetMap !== Game.mapIdx)) return;
+    if (this.temporary) this.temporary.targetMap=null;
     this.clearRemotes();
     this.send({ t: 'join', room: this.room, map: Game.mapIdx, name: SAVE.driver.name, car: SAVE.current, mods: SAVE.owned[SAVE.current], driver: SAVE.driver });
     this.joined = true; this.sendT = 0; this.badge();
@@ -80,7 +88,7 @@ const Net = {
   /* ---- incoming ---- */
   onMsg: function (m) {
     if (m.t === 'welcome') {
-      this.id = m.id; this.clearRemotes(); (m.players || []).forEach((p) => this.addRemote(p));
+      this.retry = 0; this.id = m.id; this.clearRemotes(); (m.players || []).forEach((p) => this.addRemote(p));
       this.log('', 'Joined room "' + m.room + '" with ' + (m.players ? m.players.length : 0) + ' other driver(s).', true); this.badge();
     } else if (m.t === 'join') { this.addRemote(m.p); if (m.p) this.log('', m.p.name + ' joined.', true); this.badge(); }
     else if (m.t === 'leave') { const r = this.remotes[m.id]; if (r) this.log('', r.name + ' left.', true); this.removeRemote(m.id); this.badge(); }
@@ -101,6 +109,7 @@ const Net = {
     const o = defaultDriver(); d = d || {};
     o.hair = clampIdx(d.hair, HAIR_STYLES.length, 0); o.hairColor = clampIdx(d.hairColor, HAIR_COLORS.length, 0); o.skin = clampIdx(d.skin, SKIN_TONES.length, 1);
     o.suit = clampIdx(d.suit, SUIT_COLORS.length, 0); o.helmet = clampIdx(d.helmet, HELMETS.length, 1); o.helmetColor = clampIdx(d.helmetColor, HELMET_COLORS.length, 0);
+    o.outfit = clampIdx(d.outfit, DRIVER_OUTFITS.length, 0); o.accessory = clampIdx(d.accessory, DRIVER_ACCESSORIES.length, 0);
     return o;
   },
   addRemote: function (p, quiet) {

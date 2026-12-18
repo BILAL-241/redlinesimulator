@@ -1,0 +1,26 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {spawn}=require('node:child_process');
+const key='local-test-key-0123456789abcdef0123456789';
+const port=18904,base='http://127.0.0.1:'+port;
+const server=spawn(process.execPath,['server/server.js'],{env:{...process.env,PORT:String(port),REDLINE_HOST_KEY:key},stdio:['ignore','pipe','inherit']});
+const fetchAt=(url,opts)=>fetch(base+url,opts);
+(async()=>{
+ await new Promise((ok,fail)=>{server.once('error',fail);server.stdout.once('data',ok);});
+ const response=await fetchAt('/admin');
+ assert.equal(response.status,200);const html=await response.text();
+ assert.match(html,/Create room &amp; notify players/);assert.ok(!html.includes(key));assert.ok(!html.includes('name="tunnel"'));
+ assert.match(await (await fetchAt('/')).text(),/window\.LIVE_SESSIONS_URL = "\/api\/session";/);
+ const call=(method,data,headers={})=>fetchAt('/api/admin/session',{method,headers,body:data===null?undefined:JSON.stringify(data)});
+ const safe={Authorization:'Bearer '+key,Origin:base};
+ let r=await call('PUT',{room:'night',map:6,minutes:60});assert.equal(r.status,403);
+ r=await call('PUT',{room:'night',map:6,minutes:60},{...safe,Origin:'https://other.example'});assert.equal(r.status,403);
+ r=await call('PUT',{room:'bad room',map:6,minutes:60},safe);assert.equal(r.status,400);
+ r=await call('PUT',{room:'night',map:6,minutes:60},safe);assert.equal(r.status,200);
+ const created=(await r.json()).session;assert.equal(created.room,'night');assert.equal(created.map,6);assert.ok(!('server' in created));
+ r=await fetchAt('/api/session');assert.deepEqual((await r.json()).session,created);assert.equal(r.headers.get('Cache-Control'),'no-store');
+ r=await call('DELETE',null);assert.equal(r.status,403);
+ r=await call('DELETE',null,safe);assert.equal(r.status,200);
+ assert.equal((await (await fetchAt('/api/session')).json()).session,null);
+ console.log('Existing Node server Live Sessions: admin render, protected room creation, public notification and ending passed.');
+})().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>server.kill());
