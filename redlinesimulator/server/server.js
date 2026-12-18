@@ -10,6 +10,7 @@ const path = require('path');
 const crypto = require('crypto');
 const childProcess = require('child_process');
 const accounts = require('./accounts');
+const liveSessions = require('./live-sessions').makeLiveSessions(process.env.REDLINE_HOST_KEY);
 
 const PORT = Number(process.env.PORT) || 8080;
 const MAX_PLAYERS = Number(process.env.MAX_PLAYERS) || 16;
@@ -146,6 +147,7 @@ function countCarFiles() {
 /* ---------- HTTP + upgrade ---------- */
 const server = http.createServer((req, res) => {
   const url = req.url.split('?')[0];
+  if (liveSessions.handle(req,res,url)) return;
   if (accounts.handleApi(req, res, url)) return;
   if (url === '/health') { res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); return res.end(JSON.stringify({ ok: true, game: fs.existsSync(INDEX), rooms: rooms.size, players: clients.size, carModels: countCarFiles() })); }
   if (url.indexOf('/assets/models/') === 0) { // car models: cached for a week
@@ -157,7 +159,7 @@ const server = http.createServer((req, res) => {
   if (url === '/' || url === '/index.html') {
     fs.readFile(INDEX, (err, data) => {
       if (err) { res.writeHead(500, { 'content-type': 'text/plain' }); return res.end('dist/index.html is missing. Run "node build.js" in the project folder, then restart.'); }
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' }); res.end(data);
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' }); res.end(liveSessions.enabled ? data.toString('utf8').replace('window.LIVE_SESSIONS_URL = "";', 'window.LIVE_SESSIONS_URL = "/api/session";') : data);
     });
     return;
   }

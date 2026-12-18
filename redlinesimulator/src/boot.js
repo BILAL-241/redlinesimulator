@@ -9,7 +9,7 @@
       if (TEST_GARAGE) {
         document.body.classList.add('test-garage');
         for (const id of ['m-login','m-mp','m-mp-cfg','acct-bar']) showEl(id,false);
-      } else { Net.init(); Net.bindUI(); }
+      } else { Net.init(); Net.bindUI(); LiveSessions.bind(); }
       if (!Game.init()) { UI.loading(false); return; }
       UI.loading(false);
     } catch (e) {

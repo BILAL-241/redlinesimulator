@@ -296,6 +296,9 @@ body.touch .hud-mid { bottom: 34%; }
 .menu-btns #m-play:not(:disabled),.menu-btns #m-login:not(:disabled){background:var(--accent);color:var(--accent-ink);border-color:#ff7a73}
 .menu-btns #m-play:hover:not(:disabled),.menu-btns #m-login:hover:not(:disabled){background:#ff8982;color:#170705}
 .menu-btns .mp-note:empty{display:none}
+.live-bell{position:relative}.live-bell svg{width:16px;height:16px;flex:none;vertical-align:middle}
+.live-bell.new-session::after{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#80edab;box-shadow:0 0 10px #80edab;position:absolute;top:3px;right:3px}
+#live-details{line-height:1.55;color:var(--dim);overflow-wrap:anywhere}#live-details b{color:var(--fg)}
 .menu-stats{gap:0!important;margin-top:13px;padding:8px 0!important;border:0!important;min-width:min(260px,100%);background:none!important}
 .menu-stats>div{padding:0 16px;border-left:2px solid var(--line)}.menu-stats>div:first-child{border-color:var(--accent)}
 .menu-foot{width:100%;flex:0 0 auto;align-items:end;border-top:1px solid var(--line);padding-top:12px;gap:8px 18px}.keys{line-height:1.8}
@@ -344,6 +347,7 @@ body.touch .hud-mid { bottom: 34%; }
       <button class="btn" id="m-garage" type="button">Garage &amp; Dealership</button>
       <button class="btn" id="m-mp" type="button">Multiplayer · shared world <span class="live-dot"></span></button>
       <button class="btn ghost" id="m-mp-cfg" type="button">Server &amp; room settings</button>
+      <button class="btn ghost live-bell" id="m-live-bell" type="button" aria-haspopup="dialog" hidden>Live sessions <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></button>
       <div class="mp-note" id="m-mp-note" role="status"></div>
       <button class="btn" id="m-travel" type="button">Travel &middot; <span id="m-map" style="color:var(--dim)">-</span></button>
       <button class="btn ghost" id="m-settings" type="button">Settings</button>
@@ -400,7 +404,7 @@ body.touch .hud-mid { bottom: 34%; }
     <div class="hud-right">
       <canvas id="mini" class="panel" width="300" height="300"></canvas>
       <div class="panel hud-card" id="c-wp" hidden style="padding:4px 12px"><span class="k">Waypoint</span><span class="v" id="h-wp" style="font-size:20px">0 m</span></div>
-      <div class="hud-btns"><button class="btn" id="h-btn-chat" type="button" hidden>Chat</button><button class="btn" id="h-btn-camera" type="button" aria-label="Cycle driving camera" aria-pressed="false">Camera</button><button class="btn" id="h-btn-map" type="button">Map</button><button class="btn" id="h-btn-pause" type="button">Pause</button></div>
+      <div class="hud-btns"><button class="btn live-bell" id="h-live-bell" type="button" aria-label="Live sessions" aria-haspopup="dialog" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></button><button class="btn" id="h-btn-chat" type="button" hidden>Chat</button><button class="btn" id="h-btn-camera" type="button" aria-label="Cycle driving camera" aria-pressed="false">Camera</button><button class="btn" id="h-btn-map" type="button">Map</button><button class="btn" id="h-btn-pause" type="button">Pause</button></div>
     </div>
   </div>
   <div id="h-mission" hidden><strong id="mission-title"></strong><span id="mission-detail"></span></div>
@@ -458,6 +462,18 @@ body.touch .hud-mid { bottom: 34%; }
     </div>
   </div>
 </section>
+
+<div class="modal" id="md-live-sessions" role="dialog" aria-modal="true" aria-labelledby="live-heading" hidden>
+  <div class="dlg panel"><h2 id="live-heading">Live sessions</h2>
+    <p id="live-state" role="status">Checking…</p>
+    <div id="live-details" hidden>
+      <div>Map: <b id="live-map"></b> · Room: <b id="live-room"></b></div>
+      <div>Server: <b id="live-server"></b></div>
+      <div>Ends at <b id="live-expiry"></b> (your local time)</div>
+    </div>
+    <div class="btns"><button class="btn primary" id="live-join" type="button" hidden>Join session</button><button class="btn ghost" id="live-close" type="button">Close</button></div>
+  </div>
+</div>
 
 <div class="modal" id="md-mp" hidden>
   <div class="dlg panel"><h2>Multiplayer</h2>
