@@ -21,6 +21,7 @@ const Net = {
   },
   saveCfg: function () { store.set('rg.net', { url: this.url, room: this.room, host: window.location.host }); },
   quickJoin: function () {
+    if (TEST_GARAGE) return false;
     if (!this.defUrl && !this.url) { if (Game.toast) Game.toast('Multiplayer needs the game opened from its server address', true); return false; }
     this.connect(this.url || this.defUrl, this.room || 'public'); return true;
   },
@@ -29,6 +30,7 @@ const Net = {
 
   /* ---- connection ---- */
   connect: function (url, room) {
+    if (TEST_GARAGE) return;
     this.disconnect(true);
     url = String(url || '').trim(); room = String(room || 'public').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 16) || 'public';
     if (!/^wss?:\/\/.+/i.test(url)) { this.setStatus('off', 'Enter a server address that starts with ws:// or wss://'); return; }
@@ -101,6 +103,7 @@ const Net = {
     const o = defaultDriver(); d = d || {};
     o.hair = clampIdx(d.hair, HAIR_STYLES.length, 0); o.hairColor = clampIdx(d.hairColor, HAIR_COLORS.length, 0); o.skin = clampIdx(d.skin, SKIN_TONES.length, 1);
     o.suit = clampIdx(d.suit, SUIT_COLORS.length, 0); o.helmet = clampIdx(d.helmet, HELMETS.length, 1); o.helmetColor = clampIdx(d.helmetColor, HELMET_COLORS.length, 0);
+    o.outfit = clampIdx(d.outfit, DRIVER_OUTFITS.length, 0); o.accessory = clampIdx(d.accessory, DRIVER_ACCESSORIES.length, 0);
     return o;
   },
   addRemote: function (p, quiet) {

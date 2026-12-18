@@ -37,7 +37,18 @@ Object.assign(Game, {
   /* ---------- helpers ---------- */
   targetPos: function () { return this.onFoot ? this.walk : this.player; },
   walkerInit: function () {
-    if (!this.walk) { const mesh = buildWalkerMesh(); this.W.scene.add(mesh); this.walk = { x: 0, z: 0, h: 0, y: 0, mesh: mesh, phase: 0, speed: 0 }; }
+    const d=SAVE.driver, style=[d.skin,d.hair,d.hairColor,d.suit,d.outfit,d.helmet,d.helmetColor,d.accessory].join('/');
+    if (!this.walk || this.walk.style!==style) {
+      const mesh=buildDriver(d,{seated:false}), old=this.walk && this.walk.mesh;
+      mesh.traverse(o=>{if(o.isMesh)o.castShadow=true;});
+      if (old) {
+        mesh.position.copy(old.position); mesh.quaternion.copy(old.quaternion); mesh.visible=old.visible;
+        this.W.scene.remove(old); disposeTree(old);
+      } else mesh.visible=false;
+      this.W.scene.add(mesh);
+      if (!this.walk) this.walk={x:0,z:0,h:0,y:0,phase:0,speed:0};
+      this.walk.mesh=mesh; this.walk.style=style;
+    }
     return this.walk;
   },
   roadPoint: function (x, z) { const q = {}; this.W.net.query(x, z, q); return q.road ? { x: q.px, z: q.pz } : { x: this.W.spawn.x, z: this.W.spawn.z }; },
@@ -67,7 +78,9 @@ Object.assign(Game, {
     if (v.headL) v.headL.intensity = 0;
     this.headL = null;
     const w = this.walkerInit();
-    w.x = v.x + Math.cos(v.h) * 3.0; w.z = v.z - Math.sin(v.h) * 3.0; // outside the car's blocking radius w.h = Math.atan2(Math.cos(v.h), -Math.sin(v.h)); w.y = this.W.heightAt(w.x, w.z);
+    // Spawn outside the blocking radius, facing away from the car.
+    w.x = v.x + Math.cos(v.h) * 3.0; w.z = v.z - Math.sin(v.h) * 3.0;
+    w.h = Math.atan2(Math.cos(v.h), -Math.sin(v.h)); w.y = this.W.heightAt(w.x, w.z);
     w.mesh.visible = true; this.onFoot = true; this.waterT = 0; this.outT = 0;
     this.toast('Out of the car', false);
   },

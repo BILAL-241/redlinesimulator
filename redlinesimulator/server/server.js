@@ -14,7 +14,7 @@ const accounts = require('./accounts');
 const PORT = Number(process.env.PORT) || 8080;
 const MAX_PLAYERS = Number(process.env.MAX_PLAYERS) || 16;
 const ORIGINS = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
-const TICK_MS = 66, MAX_FRAME = 4096, MAP_COUNT = 6, CAR_COUNT = 60, FLOOD_PER_SEC = 90;
+const TICK_MS = 66, MAX_FRAME = 4096, MAP_COUNT = 7, CAR_COUNT = 69, FLOOD_PER_SEC = 90;
 const ROOT = path.join(__dirname, '..');
 const INDEX = path.join(ROOT, 'dist', 'index.html');
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -96,7 +96,7 @@ function cleanMods(m) {
 }
 function cleanDriver(d) {
   const o = {}; d = d && typeof d === 'object' ? d : {};
-  ['hair', 'hairColor', 'skin', 'suit', 'helmet', 'helmetColor'].forEach(k => { o[k] = num(d[k], 0, 40, 0) | 0; });
+  ['hair', 'hairColor', 'skin', 'suit', 'helmet', 'helmetColor', 'outfit', 'accessory'].forEach(k => { o[k] = num(d[k], 0, 40, 0) | 0; });
   return o;
 }
 const pub = (c) => ({ id: c.id, name: c.name, car: c.car, mods: c.mods, driver: c.driver });

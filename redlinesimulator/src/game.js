@@ -15,12 +15,27 @@ function unitSpeed(ms) { return settings.units === 'mph' ? ms * 2.23694 : ms * 3
 const RIVAL_NAMES = ['K. Mori', 'A. Vega', 'J. Okafor', 'L. Brandt', 'S. Rahim', 'M. Duarte', 'T. Novak', 'E. Lindqvist', 'R. Salazar', 'H. Park'];
 const PLACE_PAY = [1, 0.6, 0.4, 0.25, 0.15, 0.1];
 const TRAFFIC_SIZE = [0, 12, 22];
+const TRAFFIC_RECYCLE_D2 = 950 * 950, WRECK_MIN_AGE = 12;
+
+function redrawDue(timer, key, dt, interval) {
+  const left = (timer[key] || 0) - dt;
+  timer[key] = left > 1e-6 ? left : Math.max(0, interval + left);
+  return left <= 1e-6;
+}
+function mapRedrawDue(timer, key, dt, interval) {
+  if (GL.q > 0) { timer[key] = 0; return true; }
+  return redrawDue(timer, key, dt, interval);
+}
+function drivingMinimapInterval(q) { return q <= 0 ? 1 / 12 : q === 1 ? 1 / 20 : 1 / 30; }
+function drivingMinimapZoom(speed, size) { return 0.2 * size / 256 * (1 - .2 * smoothstep(34, 52, Math.abs(speed))); }
+function chaseBlurTarget(q, speed, boost) { return q < 2 ? 0 : clamp((speed - 38) / 75, 0, 1) * .038 + (boost ? .023 : 0); }
+
 
 const Game = {
   mode: 'boot', W: null, mapIdx: -1, env: null, player: null, rivals: [], traffic: [], trafficPool: [], ev: null, wp: null,
   hours: 12, acc: 0, simT: 0, camH: 0, camP: { x: 0, y: 0, z: 0 }, camShake: 0, saveT: 0, todT: 0, hintT: 0, nearEv: null, nearTrap: null,
-  drift: { score: 0, t: 0, quiet: 0 }, kmAcc: 0, lastHit: 0, outT: 0, waterT: 0, coolMiss: 0, toastT: 0, cashT: 0, cashSum: 0, pauseFrom: 'roam',
-  smoke: null, spark: null, flame: null, headL: null, last: 0, fatalCount: 0, loading: false, traps: {}, pose: {}, keepWorld: false,
+  drift: { score: 0, t: 0, quiet: 0 }, kmAcc: 0, lastHit: 0, lastImpactSound: -1, outT: 0, waterT: 0, coolMiss: 0, toastT: 0, cashT: 0, cashSum: 0, pauseFrom: 'roam',
+  miniT: 0, bigMapT: 0, smoke: null, spark: null, flame: null, headL: null, last: 0, fatalCount: 0, loading: false, traps: {}, pose: {}, keepWorld: false,
 
   /* ---------------------------- boot ---------------------------- */
   init: function () {
@@ -37,8 +52,10 @@ const Game = {
     const self = this;
     const loop = function (now) {
       requestAnimationFrame(loop);
-      const dt = clamp((now - self.last) / 1000, 0, 0.1); // never negative: rAF time can be a few ms behind performance.now() self.last = now;
-      try { self.frame(dt); self.fatalCount = 0; }
+      // rAF can start just behind performance.now(); cap a long stall as well.
+      const elapsed = (now - self.last) / 1000, dt = clamp(elapsed, 0, 0.1);
+      self.last = now;
+      try { self.frame(dt, elapsed); self.fatalCount = 0; }
       catch (e) {
         if (window.console) console.error(e);
         if (++self.fatalCount > 5) { self.fatalCount = 0; try { self.toMenu(); } catch (e2) { showFatal('Something went wrong. Reload the page to continue. Your progress is saved.'); } }
@@ -67,7 +84,9 @@ const Game = {
     UI.show('menu'); showEl('touch', false);
   },
   disposeWorld: function () {
-    Net.leaveWorld();
+    this.cockpitClear();
+    if(this.W && GL.camera && GL.camera.parent===this.W.scene)this.W.scene.remove(GL.camera);
+    this.missionReset(); Net.leaveWorld();
     if (this.player && this.player.mesh) { this.player.mesh.parent && this.player.mesh.parent.remove(this.player.mesh); }
     this.clearRivals(); this.clearTraffic();
     if (this.W) { this.smoke.clear(); this.spark.clear(); this.flame.clear(); this.W.dispose(); this.W = null; }
@@ -87,11 +106,11 @@ const Game = {
     if (!this.W) this.buildWorld(SAVE.map);
     else this.refreshPlayer();
     this.mode = 'roam'; UI.show('hud'); this.updateTouch(); Input.clearPressed(); Sound.init(); Sound.setMuted(!settings.sound);
-    this.acc = 0; this.last = performance.now();
+    this.acc = 0; this.last = performance.now(); resetAutoQualitySamples();
   },
   buildWorld: function (idx) {
     const map = MAPS[idx], q = qualityLevel();
-    this.W = buildWorld(idx, q); this.mapIdx = idx; const W = this.W;
+    this.W = buildWorld(idx, q); this.mapIdx = idx; this.miniT = 0; const W = this.W;
     this.onFoot = false; this.walk = null; this.parked = []; this.chasers = []; this.cops = []; this.peds = []; this.wanted = 0; this.lostT = 0;
     W.scene.environment = this.worldEnv; [this.smoke.points, this.spark.points, this.flame.points].forEach(function (p) { W.scene.add(p); });
     this.hours = SAVE.clock[map.id] !== undefined ? SAVE.clock[map.id] : map.start; this.todT = 0;
@@ -101,15 +120,21 @@ const Game = {
     this.camH = this.player.h; this.snapCamera();
     this.buildTraffic(); this.spawnPeds(); applyTimeOfDay(W, this.hours, GL.camera.position); this.applyShadowFlags();
     W.update(this.player.x, this.player.z, 0.01, GL.camera.position);
-    Net.joinWorld();
+    this.missionBuild(); Net.joinWorld();
   },
-  applyShadowFlags: function () { if (this.W) { this.W.sun.castShadow = qualityLevel() >= 1; } },
+  applyShadowFlags: function () {
+    if (!this.W) return;
+    const q = qualityLevel();
+    this.W.quality = q;
+    this.W.sun.castShadow = q >= 1;
+    this.W.terrain.userData.setQuality(q);
+  },
   makePlayer: function () {
     if (this.player && this.player.mesh) { this.W.scene.remove(this.player.mesh); disposeTree(this.player.mesh); }
     const id = SAVE.current, v = new Vehicle(id, SAVE.owned[id], 'player'), mesh = buildCarMesh(v.car, profileFor(id), {});
     v.mesh = mesh; v.api = mesh.userData.api; v.halfL = v.api.dims.L / 2; v.halfW = Math.min(1.0, v.api.dims.W / 2);
     mesh.traverse(function (o) { if (o.isMesh) o.castShadow = true; });
-    const sp = new THREE.SpotLight(0xfff0d8, 0, 110, 0.5, 0.7, 1.2); sp.position.set(0, 0.8, 1.8); sp.target.position.set(0, -0.3, 22); mesh.add(sp); mesh.add(sp.target); this.headL = sp;
+    const sp = new THREE.SpotLight(0xfff0d8, 0, 110, 0.5, 0.7, 1.2); sp.position.set(0, 0.8, 1.8); sp.target.position.set(0, -0.3, 22); mesh.add(sp); mesh.add(sp.target); v.headL = sp; this.headL = sp;
     this.W.scene.add(mesh);
     if (this.player) { v.x = this.player.x; v.z = this.player.z; v.h = this.player.h; }
     v.px = v.x; v.pz = v.z; v.ph = v.h; this.player = v;
@@ -145,7 +170,7 @@ const Game = {
   /* ---------------------------- pause / map / garage ---------------------------- */
   pause: function () { if (this.mode !== 'roam') return; this.mode = 'paused'; Sound.silence(); UI.showModal('md-pause', true); this.savePos(); persist(); },
   resume: function () { if (this.mode !== 'paused' && this.mode !== 'map') return; UI.showModal('md-pause', false); UI.showModal('scr-map', false); this.mode = 'roam'; Input.clearPressed(); this.last = performance.now(); },
-  openMap: function () { if (this.mode !== 'roam' && this.mode !== 'paused') return; UI.showModal('md-pause', false); this.mode = 'map'; Sound.silence(); UI.openMap(); },
+  openMap: function () { if (this.mode !== 'roam' && this.mode !== 'paused') return; UI.showModal('md-pause', false); this.mode = 'map'; this.bigMapT = 1 / 8; Sound.silence(); UI.openMap(); },
   closeMap: function () { UI.closeMap(); this.mode = 'paused'; UI.showModal('md-pause', true); },
   openGarage: function (fromWorld) {
     if (fromWorld && this.onFoot) { this.toast('Get in a car to open the garage', true); return; }
@@ -173,7 +198,10 @@ const Game = {
 
   /* ---------------------------- traffic ---------------------------- */
   clearTraffic: function () {
-    this.traffic.forEach(function (t) { if (t.mesh && t.mesh.parent) t.mesh.parent.remove(t.mesh); });
+    this.traffic.forEach(function (t) {
+      if (t.mesh && t.mesh.parent) t.mesh.parent.remove(t.mesh);
+      if (t.tailMat) t.tailMat.dispose();
+    });
     this.traffic = []; this.trafficPool.forEach(function (g) { disposeTree(g); }); this.trafficPool = [];
   },
   buildTraffic: function () {
@@ -186,7 +214,8 @@ const Game = {
     }
     for (let i = 0; i < n; i++) {
       const tpl = this.trafficPool[i % this.trafficPool.length], mesh = tpl.clone(true);
-      const t = { mesh: mesh, route: null, dir: 1, s: 0, speed: 0, lane: 0, x: 0, z: 0, h: 0, vx: 0, vz: 0, vf: 0, halfL: tpl.userData.car ? 2.2 : 2.2, halfW: 0.95, knock: 0, mass: 0.9 + rnd() * 0.4, miss: 0, active: true };
+      const t = { mesh: mesh, route: null, dir: 1, s: 0, speed: 0, lane: 0, x: 0, z: 0, h: 0, vx: 0, vz: 0, vf: 0, halfL: tpl.userData.car ? 2.2 : 2.2, halfW: 0.95, knock: 0, wreckAge: null, mass: 0.9 + rnd() * 0.4, miss: 0, active: true };
+      t.tailMat = cloneTrafficTail(mesh, tpl.userData.api && tpl.userData.api.tailMat);
       this.W.scene.add(mesh); this.traffic.push(t); this.placeTraffic(t, true);
     }
   },
@@ -196,18 +225,21 @@ const Game = {
       const r = roads[Math.floor(Math.random() * roads.length)], rt = r.route, i = Math.floor(Math.random() * rt.n), pt = rt.p[i], d = Math.hypot(pt.x - p.x, pt.z - p.z);
       if (anywhere ? (d > 900 || d < 60) : (d < 380 || d > 760)) continue;
       t.route = rt; t.road = r; t.dir = Math.random() < 0.5 ? 1 : -1; t.s = rt.cum[i]; t.speed = 15 + (((r.id * 7 + (t.dir > 0 ? 3 : 0)) % 5) * 2.2);
-      t.knock = 0; t.vx = t.vz = 0; t.cruise = t.speed; t.jam = 0; this.trafficPose(t, 0); t.mesh.visible = true; t.active = true; return;
+      t.knock = 0; t.wreckAge = null; t.spin = 0; t.vx = t.vz = 0; t.cruise = t.speed; t.jam = 0; t.trafficAccel = t.brakeHold = 0; t.braking = false; this.trafficPose(t, 0); t.mesh.visible = true; t.active = true; return;
     }
     t.mesh.visible = false; t.active = false;
   },
   trafficPose: function (t, dt) {
-    const rt = t.route, W = this.W; let L = rt.len;
+    const rt = t.route; let L = rt.len;
     t.s += t.dir * t.speed * dt;
     if (rt.closed) t.s = ((t.s % L) + L) % L; else if (t.s < 4 || t.s > L - 4) { t.dir = -t.dir; t.s = clamp(t.s, 4, L - 4); }
     const o = rt.at(t.s, _tp), w = t.road.w / 4, nx = t.dir * -o.tz, nz = t.dir * o.tx;
     t.x = o.x + nx * w; t.z = o.z + nz * w; t.h = Math.atan2(t.dir * o.tx, t.dir * o.tz);
     t.vx = Math.sin(t.h) * t.speed; t.vz = Math.cos(t.h) * t.speed; t.vf = t.speed;
-    const g = W.ground(t.x, t.z, _tg); t.y = g.y; const m = t.mesh, fx = Math.sin(t.h), fz = Math.cos(t.h), lx = Math.cos(t.h), lz = -Math.sin(t.h), ny = Math.max(g.ny, 0.3);
+    this.trafficGroundPose(t);
+  },
+  trafficGroundPose: function (t) {
+    const W = this.W, g = W.ground(t.x, t.z, _tg); t.y = g.y; const m = t.mesh, fx = Math.sin(t.h), fz = Math.cos(t.h), lx = Math.cos(t.h), lz = -Math.sin(t.h), ny = Math.max(g.ny, 0.3);
     m.rotation.order = 'YXZ'; m.rotation.set(-Math.atan(-(g.nx * fx + g.nz * fz) / ny), t.h, Math.atan(-(g.nx * lx + g.nz * lz) / ny)); m.position.set(t.x, t.y, t.z);
   },
 
@@ -337,11 +369,11 @@ const Game = {
   },
 
   /* ---------------------------- main frame ---------------------------- */
-  frame: function (dt) {
+  frame: function (dt, elapsed) {
     if (GL.lost) return;
     Input.poll(dt); const W = this.W;
     if (this.mode === 'menu' || this.mode === 'garage') {
-      Garage.update(dt); glRender(Garage.scene, Garage.camera, 1.05); autoQualityTick(dt);
+      Garage.update(dt); glRender(Garage.scene, Garage.camera, 1.05);
       if (this.mode === 'garage' && Input.was('Escape')) UI.garageEsc(); else Input.was('Escape');
       return;
     }
@@ -354,9 +386,9 @@ const Game = {
         if (n === 8) this.acc = 0;
         this.simT += 0; this.worldFrame(dt);
       }
-    } else { Input.clearPressed(); if (this.mode === 'map') UI.drawBigMap(); }
+    } else { Input.clearPressed(); if (this.mode === 'map' && mapRedrawDue(this, 'bigMapT', dt, 1 / 8)) UI.drawBigMap(); }
     this.camera(dt); this.render(dt);
-    autoQualityTick(dt);
+    if (this.mode === 'roam') autoQualityTick(elapsed === undefined ? dt : elapsed);
   },
   frameStep: function (dt) { this.frame(dt); }, // used by tests
 
@@ -369,12 +401,18 @@ const Game = {
     // traffic
     for (let i = 0; i < this.traffic.length; i++) {
       const t = this.traffic[i]; if (!t.active || E) continue;
-      if (t.knock > 0) {
-        t.knock -= dt; t.x += t.vx * dt; t.z += t.vz * dt; t.vx *= Math.exp(-1.6 * dt); t.vz *= Math.exp(-1.6 * dt); t.h += t.spin * dt; t.spin *= Math.exp(-2 * dt);
-        t.vf = Math.hypot(t.vx, t.vz); const g = W.ground(t.x, t.z, _tg); t.y = g.y; t.mesh.position.set(t.x, t.y, t.z); t.mesh.rotation.y = t.h;
-        if (t.knock <= 0) { t.mesh.visible = false; t.active = false; t.respawn = 2; }
+      if (t.wreckAge != null) {
+        t.wreckAge += dt;
+        if (t.knock > 0) {
+          t.knock -= dt; t.x += t.vx * dt; t.z += t.vz * dt;
+          t.vx *= Math.exp(-1.6 * dt); t.vz *= Math.exp(-1.6 * dt);
+          t.h += t.spin * dt; t.spin *= Math.exp(-2 * dt); t.vf = Math.hypot(t.vx, t.vz);
+          if (t.knock <= 0) t.knock = t.vx = t.vz = t.vf = t.spin = 0;
+        }
       } else { this.trafficFollow(t, dt); this.trafficPose(t, dt); }
       if (!this.onFoot) this.carHit(v, t);
+      if (t.tailMat) t.tailMat.emissiveIntensity = t.wreckAge == null && t.braking ? 3.6 : .9 + (W.night || 0) * .9;
+      if (t.wreckAge != null && (t.mesh.position.x !== t.x || t.mesh.position.z !== t.z || t.mesh.rotation.y !== t.h)) this.trafficGroundPose(t);
     }
     if (!this.onFoot) {
       for (let i = 0; i < this.parked.length; i++) { const p = this.parked[i]; if (p !== v) { this.carHit(v, p); p.vx = p.vz = 0; } }
@@ -393,9 +431,12 @@ const Game = {
         for (let i = 0; i < all.length; i++) { this.carHit(v, all[i]); for (let j = i + 1; j < all.length; j++) this.carHit(all[i], all[j]); }
       }
     }
-    // collision feedback
+    // One audible hit for the strongest contact this step; keep scrape spam in check.
+    if (!this.onFoot && v.impactSpeed > 1.2 && this.simT - this.lastImpactSound > .14) {
+      this.lastImpactSound = this.simT; Sound.impact(v.impactKind, v.impactSpeed);
+    }
     if (!this.onFoot && v.hit > 2.5 && this.simT - this.lastHit > 0.2) {
-      this.lastHit = this.simT; Sound.thump(v.hit * 0.03); this.camShake = Math.min(1, v.hit * 0.05);
+      this.lastHit = this.simT; this.camShake = Math.min(1, v.hit * 0.05);
       for (let k = 0; k < Math.min(10, v.hit); k++) this.spark.emit(v.x, v.y + 0.5, v.z, (Math.random() - 0.5) * 8, Math.random() * 4, (Math.random() - 0.5) * 8, 0.35, 0.18, -0.2, 1, 0.7, 0.3, 1);
     }
     // stuck + out of bounds + water
@@ -422,14 +463,31 @@ const Game = {
         a.x -= nx * pen * (mb / tot) * 2; a.z -= nz * pen * (mb / tot) * 2; b.x += nx * pen * (ma / tot) * 2; b.z += nz * pen * (ma / tot) * 2;
         const rv = (b.vx - a.vx) * nx + (b.vz - a.vz) * nz;
         if (rv < 0) {
+          if (a.player && a.recordImpact) a.recordImpact('car', -rv);
+          if (b.player && b.recordImpact) b.recordImpact('car', -rv);
           const j2 = -(1.3) * rv / (1 / ma + 1 / mb);
           a.vx -= j2 / ma * nx; a.vz -= j2 / ma * nz; b.vx += j2 / mb * nx; b.vz += j2 / mb * nz;
           if (a.hit !== undefined) a.hit = Math.max(a.hit, -rv); if (b.hit !== undefined) b.hit = Math.max(b.hit, -rv);
-          if (b.knock !== undefined) { b.knock = 2.5; b.spin = (Math.random() - 0.5) * 4; }
+          if (b.knock !== undefined) { b.knock = 2.5; if (b.wreckAge == null) b.wreckAge = 0; b.spin = (Math.random() - 0.5) * 4; }
           a.yaw += (Math.random() - 0.5) * 0.3 * Math.min(1, -rv / 12);
         }
         return;
       }
+    }
+  },
+
+  recycleTraffic: function (dt) {
+    if (this.ev) return;
+    for (const t of this.traffic) {
+      if (!t.active) {
+        t.respawn = (t.respawn || 0) - dt;
+        if (t.respawn <= 0) this.placeTraffic(t, false);
+        continue;
+      }
+      // Keep the wreck while the player is nearby, whether driving or on foot.
+      const wreck = t.wreckAge != null, p = wreck && this.onFoot ? this.walk : this.player;
+      const dx = t.x - p.x, dz = t.z - p.z;
+      if (t.knock <= 0 && (!wreck || t.wreckAge >= WRECK_MIN_AGE) && dx * dx + dz * dz > TRAFFIC_RECYCLE_D2) this.placeTraffic(t, false);
     }
   },
 
@@ -448,15 +506,11 @@ const Game = {
     this.chasers.forEach(function (c) { c.mesh.visible = true; });
     Net.update(dt, P, v);
     this.rivals.forEach((r) => { const q = this.interp(r, alpha); r.applyMesh(dt, q.x, q.z, q.h); r.api.setNight(W.night); });
-    // traffic respawn
-    for (let i = 0; i < this.traffic.length; i++) {
-      const t = this.traffic[i]; if (E) continue;
-      if (!t.active) { t.respawn = (t.respawn || 0) - dt; if (t.respawn <= 0) { this.placeTraffic(t, false); } continue; }
-      if (t.knock <= 0 && ((t.x - v.x) * (t.x - v.x) + (t.z - v.z) * (t.z - v.z) > 950 * 950)) this.placeTraffic(t, false);
-    }
+    this.recycleTraffic(dt);
     // effects
     this.updatePeds(dt); this.updateCops(dt);
     this.effects(dt, v);
+    this.missionFrame(dt, P);
     // prompts
     this.hintT -= dt;
     if (this.hintT <= 0) {
@@ -464,11 +518,12 @@ const Game = {
       let hint = '';
       if (!this.nearEv && !E) hint = this.actionHint();
     if (this.nearEv) { const d = this.nearEv; hint = '<kbd>E</kbd> ' + d.name + (d.type === 'circuit' ? ' · ' + d.laps + (d.laps > 1 ? ' laps' : ' lap') : '') + ' · up to ' + fmtMoney(d.reward) + ' CR'; }
+      hint = !E && this.missionHint() || hint;
       UI.hint(hint, !!hint);
     }
-    if (Input.was('KeyE')) { if (this.nearEv && !E) { this.startEvent(this.nearEv); this.nearEv = null; } else this.carAction(); }
+    if (Input.was('KeyE') && !this.missionInteract()) { if (this.nearEv && !E) { this.startEvent(this.nearEv); this.nearEv = null; } else this.carAction(); }
     if (Input.was('KeyR')) { if (this.onFoot) this.walkerReset(); else this.respawn('Reset'); }
-    if (Input.was('KeyC')) { settings.camera = (settings.camera + 1) % 3; saveSettings(); this.toast(['Chase camera', 'Close camera', 'Cockpit camera'][settings.camera], false); }
+    if (Input.was('KeyC')) this.cycleDrivingCamera();
     if (Input.was('KeyT')) Net.openChat();
     if (Input.was('KeyM') || Input.was('Tab')) this.openMap();
     if (Input.was('KeyG') && !E) this.openGarage(true);
@@ -476,7 +531,7 @@ const Game = {
     if (this.cashT > 0) { this.cashT -= dt; if (this.cashT <= 0) { this.cashSum = 0; } }
     this.hud(dt);
     // sound
-    Sound.update(v.rpm, this.onFoot ? 0 : Input.throttle, v.slip, v.boosting, true);
+    Sound.update(v, this.onFoot ? 0 : Math.max(Input.throttle, v.gear < 0 ? Input.brake : 0), !this.onFoot);
     this.wantedHud();
     // autosave
     this.saveT += dt; if (this.saveT > 25) { this.saveT = 0; this.savePos(); persist(); }
@@ -515,13 +570,16 @@ const Game = {
       cam.position.set(this.camP.x, this.camP.y, this.camP.z);
       cam.lookAt(P.x + sx * 6, v.y + 1.0, P.z + cz * 6);
       cam.fov = lerp(cam.fov, 58 + clamp(sp * 0.22, 0, 14) + (v.boosting ? 7 : 0), Math.min(1, dt * 4));
-      GL.blur = lerp(GL.blur, clamp((sp - 38) / 75, 0, 1) * 0.05 + (v.boosting ? 0.03 : 0), Math.min(1, dt * 3));
+      GL.blur = GL.q < 2 ? 0 : lerp(GL.blur, chaseBlurTarget(GL.q, sp, v.boosting), Math.min(1, dt * 3));
     }
     if (this.camShake > 0) { cam.position.x += (Math.random() - 0.5) * this.camShake * 0.25; cam.position.y += (Math.random() - 0.5) * this.camShake * 0.25; this.camShake = Math.max(0, this.camShake - dt * 3); }
     cam.updateProjectionMatrix();
   },
-  render: function () {
-    const W = this.W; glRender(W.scene, GL.camera, W.exposure);
+  render: function (dt) {
+    const W = this.W, active = this.cockpitSync(dt), hidden = [];
+    if(active) this.player.mesh.traverse(o => { if(o.isMesh && o.visible){hidden.push(o);o.visible=false;} });
+    try { glRender(W.scene, GL.camera, W.exposure); }
+    finally { for (const mesh of hidden) mesh.visible = true; }
   },
 
   /* ---------------------------- HUD ---------------------------- */
@@ -546,12 +604,12 @@ const Game = {
       const d = Math.hypot(this.wp.x - v.x, this.wp.z - v.z); setText('h-wp', (d > 1000 ? (d / 1000).toFixed(1) + ' km' : Math.round(d) + ' m')); showEl('c-wp', true);
       if (d < 40) { this.wp = null; this.toast('Arrived', false); }
     } else showEl('c-wp', false);
-    this.drawMini();
+    if (redrawDue(this, 'miniT', dt, drivingMinimapInterval(GL.q))) this.drawMini();
   },
   drawMini: function () {
     const cv = $('mini'); if (!cv) return; const c = cv.getContext('2d'), S = cv.width, W = this.W, P = this.pose, v = this.player;
     if (!W.mapCanvas || P.x === undefined) return;
-    const zoom = 0.2 * S / 256 * (Math.abs(v.vf) > 40 ? 0.8 : 1), k = W.mapScale, th = P.h + Math.PI;
+    const zoom = drivingMinimapZoom(v.vf, S), k = W.mapScale, th = P.h + Math.PI;
     c.save(); c.clearRect(0, 0, S, S); c.beginPath(); c.arc(S / 2, S / 2, S / 2 - 2, 0, 6.2832); c.clip();
     c.fillStyle = '#0b0e13'; c.fillRect(0, 0, S, S);
     c.translate(S / 2, S / 2); c.rotate(th); const s = zoom / k; c.scale(s, s); c.drawImage(W.mapCanvas, -(P.x + W.mapExt) * k, -(P.z + W.mapExt) * k);
@@ -563,10 +621,11 @@ const Game = {
     };
     if (!this.ev) { W.events.forEach(function (e) { pin(e.x, e.z, e.type === 'circuit' ? '#ffb020' : e.type === 'sprint' ? '#27d3ff' : '#c98bff', 3.5 * S / 256, false); }); W.traps.forEach(function (t) { pin(t.x, t.z, '#5fe08a', 3 * S / 256, false); }); }
     else pin(this.ev.def.x, this.ev.def.z, '#ffb020', 4 * S / 256, true);
+    const mission = this.missionTarget(); if (mission && !this.ev) pin(mission.x, mission.z, '#5ee6d4', 5 * S / 256, true);
     if (this.wp) pin(this.wp.x, this.wp.z, '#ff5a64', 5 * S / 256, true);
     c.fillStyle = '#fff'; c.beginPath(); c.moveTo(S / 2, S / 2 - 9 * S / 256); c.lineTo(S / 2 + 6 * S / 256, S / 2 + 7 * S / 256); c.lineTo(S / 2, S / 2 + 3 * S / 256); c.lineTo(S / 2 - 6 * S / 256, S / 2 + 7 * S / 256); c.closePath(); c.fill();
     c.restore();
   }
 };
-const ZERO_IN = { steer: 0, throttle: 0, brake: 1, hand: false, nitro: false };
+const ZERO_IN = { steer: 0, throttle: 0, brake: 1, hand: false, nitro: false, brakeOnly: true };
 const _tp = {}, _tg = {}, _ep = {};

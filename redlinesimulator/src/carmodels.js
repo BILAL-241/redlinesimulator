@@ -126,7 +126,7 @@ const CarModels = {
     }
 
     const api = {
-      body: body, bodyMat: paint1, glow: glow, wheels: [], tailBase: 0.9,
+      body: body, bodyMat: paint1, tailMat: tail, glow: glow, wheels: [], tailBase: 0.9,
       dims: { L: T.L, W: T.W, roof: T.H, wheelR: sh.R, belt: T.H * 0.7, wb: T.L * 0.6 },
       // wheels and steering are not animated on the 3D models yet
       setSteer: function () {}, roll: function () {},

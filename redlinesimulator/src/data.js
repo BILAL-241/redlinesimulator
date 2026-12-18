@@ -1,7 +1,7 @@
 'use strict';
 /* ============================================================
    DATA: cars, prices, customization, performance parts, maps
-   All makes are fictional. 12 makes x 5 models = 60 cars.
+   All makes are fictional. New arrivals append IDs so old saves stay valid.
    ============================================================ */
 
 const BODY = {
@@ -29,9 +29,18 @@ const CAR_TABLE = [
   ['Tessaro','Bolide','wedge',9,'Super'], ['Tessaro','Corsa','coupe',7,'Sport'], ['Tessaro','Vento','roadster',7,'Sport'], ['Tessaro','Strada','sedan',4,'Sedan'], ['Tessaro','Furia','wedge',10,'Hyper'],
   ['Ironvale','Anvil','truck',3,'Utility'], ['Ironvale','Forge','suv',4,'Utility'], ['Ironvale','Vulcan','truck',5,'Utility'], ['Ironvale','Titan','suv',6,'Utility'], ['Ironvale','Colossus','truck',7,'Utility'],
   ['Solene','Petit','hatch',2,'Compact'], ['Solene','Lumen','sedan',4,'Sedan'], ['Solene','Chic','coupe',4,'Sport'], ['Solene','Soleil','roadster',5,'Sport'], ['Solene','Flare','hatch',6,'Compact'],
-  ['Draxon','Fang','coupe',8,'Sport'], ['Draxon','Claw','wedge',9,'Super'], ['Draxon','Venom','wedge',10,'Hyper'], ['Draxon','Talon','coupe',7,'Sport'], ['Draxon','Wraith','sedan',8,'Sedan']
+  ['Draxon','Fang','coupe',8,'Sport'], ['Draxon','Claw','wedge',9,'Super'], ['Draxon','Venom','wedge',10,'Hyper'], ['Draxon','Talon','coupe',7,'Sport'], ['Draxon','Wraith','sedan',8,'Sedan'],
+  ['Lattice','Ion GT','sedan',6,'Electric','fastback',46800,12,3,0],
+  ['Apex','Rook RS','coupe',8,'Sport','track',78200,14,4,3],
+  ['Kairo','Sumi R','hatch',3,'Compact','street',12900,6,1,1],
+  ['Sable','Kestrel Clubsport','coupe',7,'Sport','clubsport',62000,2,4,4,0],
+  ['Vesper','Tidal X','wedge',10,'Hyper','tidal',168500,8,2,1,1],
+  ['Rivet','Outrider 4×4','suv',5,'Utility','outrider',43800,1,4,0,1],
+  ['Baymark','Imperial LX','sedan',3,'Classic','imperial',17800,16,4,0],
+  ['Velora','Corsaire Turbo','wedge',7,'Super','corsaire',57700,17,2,0],
+  ['Paloma','Bayside Cabrio','roadster',4,'Classic','bayside',9800,18,1,0]
 ];
-const CAR_CLASSES = ['All', 'Compact', 'Sedan', 'Classic', 'Muscle', 'Sport', 'Super', 'Hyper', 'Utility'];
+const CAR_CLASSES = ['All', 'Compact', 'Sedan', 'Classic', 'Muscle', 'Sport', 'Super', 'Hyper', 'Utility', 'Electric'];
 
 // Light signature per make (head style, tail style)
 const MAKE_STYLE = {
@@ -56,7 +65,8 @@ function buildCar(row, idx) {
   return {
     id: idx, make: make, model: model, name: make + ' ' + model, body: body, tier: tier, cls: cls, hp: hp,
     topKmh: topKmh, topMs: topKmh / 3.6, accel: accel, grip: grip, brake: brake, mass: b.mass, steer: b.steerAdj,
-    price: carPrice(tier, cls), zeroTo100: +Math.max(2.1, (27.8 / accel) * 1.28).toFixed(1),
+    edition: row[5] || '', signatureSeries: idx >= 63 && idx < 66, sunsetClassic: idx >= 66, factoryTrim: row[5] ? {paint:row[7],wheelStyle:row[8],spoiler:row[9],finish:idx===66?3:idx>=67?0:2,wheelColor:idx===66||idx===68?0:1,tint:idx>=66?0:2,stance:row[5]==='outrider'?3:0} : null,
+    price: row[6] || carPrice(tier, cls), zeroTo100: +Math.max(2.1, (27.8 / accel) * 1.28).toFixed(1),
     factory: 'hsl(' + ((idx * 47) % 360) + ',' + (cls === 'Classic' ? 38 : 62) + '%,' + (cls === 'Classic' ? 42 : 50) + '%)',
     rate: {
       speed: Math.round(((topKmh - 150) / 190) * 100),
@@ -75,7 +85,8 @@ const PAINTS = [
   ['Signal Red', '#d9202b'], ['Sunset Orange', '#ff6a1a'], ['Amber', '#ffb020'], ['Citrus', '#d8e83a'],
   ['Lime', '#5fd35a'], ['Emerald', '#0f9d6b'], ['Teal', '#14b8b0'], ['Ice Blue', '#6fc4ff'],
   ['Cobalt', '#2a5bd7'], ['Midnight', '#16205b'], ['Violet', '#7a47e0'], ['Magenta', '#e0359e'],
-  ['Pearl White', '#f3f1ec'], ['Silver', '#b8bcc4'], ['Graphite', '#3a3e46'], ['Onyx', '#0d0e11']
+  ['Pearl White', '#f3f1ec'], ['Silver', '#b8bcc4'], ['Graphite', '#3a3e46'], ['Onyx', '#0d0e11'],
+  ['Mulberry Wine', '#663451'], ['Flamingo Coral', '#ed6254'], ['Seafoam', '#9cdece']
 ];
 const FINISHES = [
   { id: 'gloss',    name: 'Gloss',    metal: 0.25, rough: 0.16, clear: 1.0 },
@@ -99,6 +110,17 @@ const COST = {
   stripe: [0, 500, 500, 700, 700], stripeColor: 100, underglow: [0, 1500, 1500, 1500, 1500, 1500]
 };
 
+// Garage looks only stage visual changes: no effect on tuning or the wallet until Apply.
+const GARAGE_LOOKS = [
+  { name:'Midnight Circuit', desc:'Deep blue satin, black split spokes, cyan underglow', mods:{paint:9,finish:3,wheelStyle:4,wheelColor:1,underglow:1} },
+  { name:'Sea Glass', desc:'Mint gloss, chrome mesh, clean bodywork', mods:{paint:18,finish:0,wheelStyle:1,wheelColor:0,stripe:0,underglow:0} },
+  { name:'Whiteout Sprint', desc:'Pearl and cobalt, hood stripes, five-spoke wheels', mods:{paint:12,finish:0,wheelStyle:0,wheelColor:6,stripe:4,stripeColor:4,underglow:0} }
+];
+function garageLookDraft(draft,index) {
+  const look=GARAGE_LOOKS[index];
+  return draft && look ? Object.assign({},draft,look.mods,{customPaint:null,perf:Object.assign({},draft.perf)}) : null;
+}
+
 const PERF = [
   { key: 'engine', name: 'Engine',      desc: 'More top speed and punch',   frac: [0.06, 0.14, 0.28], top: [1.04, 1.08, 1.12], acc: [1.08, 1.17, 1.28] },
   { key: 'tires',  name: 'Tires',       desc: 'More grip in corners',        frac: [0.04, 0.09, 0.18], grip: [1.05, 1.10, 1.16] },
@@ -110,17 +132,20 @@ function perfCost(carId, key, stage) {
   return Math.round(CARS[carId].price * p.frac[stage - 1] / 50) * 50;
 }
 
-function defaultMods() {
-  return { paint: 0, customPaint: null, finish: 0, wheelStyle: 0, wheelColor: 0, spoiler: 0, stance: 0, tint: 1, stripe: 0, stripeColor: 0, underglow: 0, perf: { engine: 0, tires: 0, brakes: 0, nitro: 0 } };
+function defaultMods(carId) {
+  const base = { paint: 0, customPaint: null, finish: 0, wheelStyle: 0, wheelColor: 0, spoiler: 0, stance: 0, tint: 1, stripe: 0, stripeColor: 0, underglow: 0, perf: { engine: 0, tires: 0, brakes: 0, nitro: 0 } };
+  const car=CARS[carId]; return Object.assign(base, car && car.factoryTrim || {});
 }
 
 const HAIR_STYLES = ['Short', 'Buzz', 'Long', 'Ponytail', 'Curly', 'None'];
 const HAIR_COLORS = ['#1a1412', '#4a3020', '#8a5a2b', '#d8b060', '#b8341f', '#c9c9d0', '#3a6fe0', '#e0509a'];
 const SKIN_TONES = ['#ffe0c4', '#f1c27d', '#d79a6a', '#b0714a', '#8a5434', '#5c3a26'];
 const SUIT_COLORS = ['#1c2433', '#d9202b', '#f4f4f4', '#2a5bd7', '#ffb020', '#14b8b0', '#7a47e0', '#2b2f36'];
+const DRIVER_OUTFITS = ['Street jacket', 'Race suit', 'Harbor utility', 'Quilted bomber', 'Storm shell', 'Block varsity'];
+const DRIVER_ACCESSORIES = ['None', 'Sling bag', 'Neck headphones', 'Clear-frame glasses'];
 const HELMETS = ['None', 'Full Face', 'Open Face', 'Cap'];
 const HELMET_COLORS = ['#f4f4f4', '#101114', '#d9202b', '#ffb020', '#2a5bd7', '#27d3ff'];
-function defaultDriver() { return { name: 'Driver', hair: 0, hairColor: 0, skin: 1, suit: 0, helmet: 1, helmetColor: 0 }; }
+function defaultDriver() { return { name: 'Driver', hair: 0, hairColor: 0, skin: 1, suit: 0, outfit: 0, helmet: 1, helmetColor: 0, accessory: 0 }; }
 
 /* ------------------------------- MAPS -------------------------------
    Each map is an open world about 6 km across. Roads are generated from
@@ -167,5 +192,12 @@ const MAPS = [
     start: 8.5, hill: 8, flat: [900, 1500], rim: [2400, 3300, 190], difficulty: 4,
     pal: { gA: '#4a5048', gB: '#3f453f', rock: '#454850', snow: '#ffffff', snowLine: 99999, dayTop: '#6f84a0', dayBot: '#cdd5dd' },
     road: '#2c2e33', line: '#ffd23f', sunI: 2.3, ambI: 0.9, fog: 0.0007, cloud: 0.5
+  },
+  {
+    id: 'divide', name: 'Pacific Divide', tag: 'Coast to high desert', theme: 'divide', seed: 83, R: 2400, Rin: 620,
+    desc: 'Leave Tideglass Bay for the orchard-lined Switchback Hills, then open it up across Ember Basin. One continuous drive from surf to salt.',
+    start: 17.15, hill: 17, flat: [0, 0], rim: [2490, 3290, 135], difficulty: 4,
+    pal: { gA: '#6b824d', gB: '#879857', rock: '#a97455', snow: '#ffffff', snowLine: 99999, dayTop: '#4c94ca', dayBot: '#f3dcbf' },
+    road: '#393942', line: '#fbebce', sunI: 2.45, ambI: 0.97, fog: 0.00049, cloud: 0.43
   }
 ];

@@ -9,7 +9,7 @@ const Account = {
   TOKEN_KEY: 'rg2_token', NAME_KEY: 'rg2_name',
   quiet: false, dirty: false, timer: null, done: null,
 
-  token: function () { return store.get(this.TOKEN_KEY, '') || ''; },
+  token: function () { return TEST_GARAGE ? '' : store.get(this.TOKEN_KEY, '') || ''; },
   name: function () { return store.get(this.NAME_KEY, '') || ''; },
   base: function () {
     const m = window.MP_SERVER || '';
@@ -34,6 +34,7 @@ const Account = {
 
   // Called once at start-up. Resolves when a logged-in player is ready to play.
   gate: function () {
+    if (TEST_GARAGE) { this.quiet = true; return Promise.resolve(); }
     const self = this;
     this.bind();
     this.takeHash();

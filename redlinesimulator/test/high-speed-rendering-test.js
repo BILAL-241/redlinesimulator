@@ -1,0 +1,23 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const c=vm.createContext({assert,console,THREE:{Vector3:class{}},document:{}});c.window=c;
+for(const f of ['util','terrain','engine','game'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../src',f+'.js'),'utf8'),c);
+vm.runInContext(`
+const fpsAt=quality=>{const m={};let n=0;for(let i=0;i<120;i++) if(redrawDue(m,'miniT',1/60,drivingMinimapInterval(quality)))n++;return n;};
+assert.deepEqual([0,1,2].map(fpsAt),[25,41,61]);
+const high=150/3.6;
+assert(chaseBlurTarget(2,high,false)>0);
+assert.equal(chaseBlurTarget(1,100,true),0);
+assert.equal(chaseBlurTarget(0,100,true),0);
+assert(Math.abs(drivingMinimapZoom(40.01,256)-drivingMinimapZoom(39.99,256))<.001);
+assert(drivingMinimapZoom(0,256)>drivingMinimapZoom(high,256)&&drivingMinimapZoom(60,256)<drivingMinimapZoom(high,256));
+assert.equal((FinalShader.fragmentShader.match(/texture2D/g)||[]).length,4);
+assert(FinalShader.fragmentShader.includes("uBlur <= 0.0001"));
+const PostTest=Post;
+PostTest.on=true;PostTest.setCamera=()=>{};PostTest.fin={uniforms:{uExp:{},uBlur:{},uVig:{}}};PostTest.composer={render(){}};
+GL.renderer={};GL.blur=.075;
+GL.q=1;glRender({}, {}, 1.5);assert.equal(PostTest.fin.uniforms.uBlur.value,0);
+GL.q=2;glRender({}, {}, 1.5);assert.equal(PostTest.fin.uniforms.uBlur.value,.075);
+assert.equal(PostTest.fin.uniforms.uExp.value,1.5);
+`,c);
+console.log('High-speed display: steady minimap zoom, 12/20/30 Hz caps, no Medium blur, cheaper High blur and unchanged exposure.');

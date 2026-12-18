@@ -7,7 +7,7 @@
 
 const PED_COUNT = [0, 16, 32];          // by traffic setting: off, light, busy
 const PED_CULL = 260;                   // only pedestrians this close are drawn
-const FOLLOW_GAP = 14, STOP_GAP = 3;     // metres: start slowing, come to a stop
+const TRAFFIC_LOOK = 120, STOP_GAP = 3.4, TRAFFIC_QUEUE_HIDE_D2 = 420 * 420;
 const JAM_TIME = 14;                    // seconds stuck behind something before the car moves on
 const COP_PAL = { suit: '#1d3a6e', pants: '#15192a', skin: '#b87a52', hair: '#0d0d0d', shoe: '#0a0a0a' };
 const PED_PALS = [
@@ -17,6 +17,18 @@ const PED_PALS = [
   { suit: '#e6e6e6', pants: '#2c3a4f', skin: '#f0c8a6', hair: '#2e2116', shoe: '#1a1a1a' },
   { suit: '#8c5ea8', pants: '#222', skin: '#a06c46', hair: '#101010', shoe: '#151515' }
 ];
+
+function cloneTrafficTail(mesh, source) {
+  if (!source) return null;
+  let own = null;
+  const tail = m => m === source ? (own || (own = source.clone())) : m;
+  mesh.traverse(o => {
+    if (!o.isMesh) return;
+    if (Array.isArray(o.material)) { if (o.material.includes(source)) o.material = o.material.map(tail); }
+    else if (o.material === source) o.material = tail(o.material);
+  });
+  return own;
+}
 
 Object.assign(Game, {
   /* ---------- pedestrians ---------- */
@@ -62,24 +74,42 @@ Object.assign(Game, {
   /* ---------- traffic that brakes behind other cars ---------- */
   trafficFollow: function (t, dt) {
     const base = t.cruise || t.speed || 0;
-    const fx = Math.sin(t.h), fz = Math.cos(t.h);
-    let gap = Infinity;
+    const fx = Math.sin(t.h), fz = Math.cos(t.h), desiredHeadway = 1.05, brake = 4.4;
+    let gap = Infinity, leader = 0, want = base;
     const check = function (o, halfL) {
-      const dx = o.x - t.x, dz = o.z - t.z, ahead = dx * fx + dz * fz, lat = Math.abs(dx * fz - dz * fx);
-      if (ahead <= 0 || lat > 2.2) return;
-      const g = ahead - (t.halfL + (halfL || 2.2));
-      if (g < gap) gap = g;
+      if (!o) return;
+      const dx = o.x - t.x, dz = o.z - t.z;
+      let ahead = dx * fx + dz * fz, leadSpeed = (o.vx || 0) * fx + (o.vz || 0) * fz;
+      // Shared route progress can see a leader around a curve, beyond the straight-ahead lane cone.
+      if (t.route && o.route === t.route && o.dir === t.dir && o.wreckAge == null) {
+        ahead = (o.s - t.s) * t.dir;
+        if (t.route.closed && ahead < 0) ahead += t.route.len;
+        leadSpeed = o.speed;
+      } else if (Math.abs(dx * fz - dz * fx) > 2.25) return;
+      if (ahead <= 0 || ahead > TRAFFIC_LOOK) return;
+      const space = ahead - (t.halfL + (halfL || 2.2)), speed = Math.max(0, leadSpeed);
+      const head = brake * desiredHeadway;
+      const safe = Math.max(0, Math.sqrt(head * head + speed * speed + 2 * brake * Math.max(0, space - STOP_GAP)) - head);
+      if (safe < want || (safe === want && space < gap)) { want = safe; gap = space; leader = speed; }
     };
     if (!this.onFoot && !this.ev) check(this.player, this.player.halfL);
     for (let i = 0; i < this.parked.length; i++) check(this.parked[i], this.parked[i].halfL);
     for (let i = 0; i < this.chasers.length; i++) check(this.chasers[i], this.chasers[i].halfL);
-    for (let i = 0; i < this.traffic.length; i++) { const o = this.traffic[i]; if (o !== t && o.active && o.knock <= 0) check(o, o.halfL); }
-    let want = base;
-    if (gap < FOLLOW_GAP) want = gap < STOP_GAP ? 0 : base * (gap - STOP_GAP) / (FOLLOW_GAP - STOP_GAP);
-    t.speed += (want - t.speed) * Math.min(1, dt * (want < t.speed ? 4 : 1.5));
-    if (t.speed < 0.05) t.speed = 0;
-    // stuck for too long (e.g. a car was left on the road): move the traffic car elsewhere
-    if (t.speed === 0 && gap < FOLLOW_GAP) t.jam = (t.jam || 0) + dt; else t.jam = 0;
+    for (let i = 0; i < this.traffic.length; i++) { const o = this.traffic[i]; if (o !== t && o.active) check(o, o.halfL); }
+    const before = t.speed, closing = before - leader;
+    const emergency = closing > .8 && (before * before - leader * leader) > 2 * 6 * Math.max(.2, gap - STOP_GAP);
+    const request = clamp((want - before) * 2.9, emergency ? -8.6 : -6, 2.6);
+    const prior = t.trafficAccel || 0, jerk = (emergency ? 24 : 8) * dt;
+    t.trafficAccel = prior + clamp(request - prior, -jerk, jerk);
+    t.speed = clamp(before + t.trafficAccel * dt, 0, base);
+    if (t.speed < .075 && want < .11) t.speed = t.trafficAccel = 0;
+    const held = t.speed <= .08 && want < .12 && gap < STOP_GAP + 1;
+    t.brakeHold = held || before - t.speed > .6 * dt ? .2 : Math.max(0, (t.brakeHold || 0) - dt);
+    t.braking = t.brakeHold > 0;
+    // A visible queue should wait rather than pop away while the player watches.
+    const observer = this.onFoot ? this.walk : this.player;
+    const far = observer && ((t.x - observer.x) ** 2 + (t.z - observer.z) ** 2 > TRAFFIC_QUEUE_HIDE_D2);
+    t.jam = held && far ? (t.jam || 0) + dt : 0;
     if (t.jam > JAM_TIME) { t.jam = 0; t.active = false; t.mesh.visible = false; t.respawn = 1; }
   },
 
