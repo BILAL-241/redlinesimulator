@@ -210,6 +210,82 @@ function generateRoads(map) {
   return F;
 }
 
+// Bake a periodic height field once, including the neighbours across each tile edge.
+function noiseNormalMap(seed, size, fineWeight) {
+  const random = mulberry32(seed), height = new Float32Array(size * size);
+  const pixels = new Uint8Array(size * size * 4);
+  for (const [step, weight] of [[1, fineWeight], [2, .6], [8, 1.1]]) {
+    const cells = size / step;
+    const grid = Float32Array.from({ length: cells * cells }, random);
+    for (let y = 0; y < size; y++) {
+      const row = Math.floor(y / step) * cells, next = (row + cells) % grid.length;
+      const fy = (y % step) / step;
+      for (let x = 0; x < size; x++) {
+        const a = Math.floor(x / step), b = (a + 1) % cells, fx = (x % step) / step;
+        height[y * size + x] += weight * lerp(
+          lerp(grid[row + a], grid[row + b], fx),
+          lerp(grid[next + a], grid[next + b], fx), fy);
+      }
+    }
+  }
+  for (let y = 0; y < size; y++) {
+    const row = y * size;
+    for (let x = 0; x < size; x++) {
+      const dx = height[row + (x + size - 1) % size] - height[row + (x + 1) % size];
+      const dy = height[(row + height.length - size) % height.length + x] - height[(row + size) % height.length + x];
+      const k = 127.5 / Math.sqrt(1 + dx * dx + dy * dy), i = (row + x) * 4;
+      pixels[i] = Math.round(127.5 + dx * k);
+      pixels[i + 1] = Math.round(127.5 + dy * k);
+      pixels[i + 2] = Math.round(127.5 + k);
+      pixels[i + 3] = 255;
+    }
+  }
+  const texture = new THREE.DataTexture(pixels, size, size, THREE.RGBAFormat);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.anisotropy = 4;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+// Three r128 shares UVs across maps. Use the same independent coordinates for
+// the normal sample and its tangent basis, leaving paint and emission intact.
+function detailUV(sh, coordinates) {
+  const varying = 'varying vec2 vDetailUV;\n';
+  sh.vertexShader = varying + sh.vertexShader.replace('#include <project_vertex>',
+    coordinates + '\n#include <project_vertex>');
+  sh.fragmentShader = varying + sh.fragmentShader;
+  for (const chunk of ['normalmap_pars_fragment', 'normal_fragment_maps']) {
+    sh.fragmentShader = sh.fragmentShader.replace('#include <' + chunk + '>',
+      THREE.ShaderChunk[chunk].replace(/\bvUv\b/g, 'vDetailUV'));
+  }
+}
+
+function roadNormals(sh) {
+  // Continuous at junctions and closed loops, regardless of lane width.
+  detailUV(sh, 'vDetailUV = transformed.xz / 3.0;');
+}
+
+function wallNormals(sh, glassMask) {
+  // Project in local metres after the coastal alternate geometry has been selected.
+  sh.vertexShader = sh.vertexShader.replace('#include <project_vertex>', `
+    vec3 wallP = transformed;
+    #ifdef USE_INSTANCING
+      wallP *= vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));
+    #endif
+    vec3 axis = abs(normal);
+    vUv = (axis.y > .5 ? wallP.xz : (axis.x > axis.z ? wallP.zy : wallP.xy)) / 2.0;
+    #include <project_vertex>`);
+  if (glassMask) {
+    sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_maps>', `
+      vec3 smoothNormal = normal;
+      #include <normal_fragment_maps>
+      normal = normalize(mix(normal, smoothNormal, ${glassMask}));`);
+  }
+}
+
 /* ---------- road mesh ---------- */
 function roadTexture(map) {
   // 256x512 asphalt: seeded grain, wear tracks, patches and cracks so the road reads as a surface, not a flat colour.
@@ -258,7 +334,9 @@ function buildRoadMesh(W) {
   const nr = g.attributes.normal; for (let i = 0; i < nr.count; i++) nr.setXYZ(i, 0, 1, 0);
   const surface = roadTexture(W.map);
   const mat = new THREE.MeshStandardMaterial({ map: surface, emissiveMap: surface, emissive: lin('#aebfdb'), emissiveIntensity: 0,
+    normalMap: noiseNormalMap(1729, 256, 1), normalScale: new THREE.Vector2(.48, .48),
     roughness: 0.86, metalness: 0.0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  mat.onBeforeCompile = roadNormals;
   const mesh = new THREE.Mesh(g, mat); mesh.receiveShadow = true; mesh.frustumCulled = false; mesh.name = 'roads';
   return mesh;
 }
@@ -461,6 +539,7 @@ function fixtureMat(neon) {
 
 // Window masks keep glass and surrounding walls in one draw call.
 function glazeWindows(sh, mask) {
+  wallNormals(sh, mask);
   sh.fragmentShader = sh.fragmentShader
     .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
       roughnessFactor = mix(roughnessFactor, ${GLASS_PBR.roughness.toFixed(2)}, ${mask});`)
@@ -468,8 +547,13 @@ function glazeWindows(sh, mask) {
       metalnessFactor = mix(metalnessFactor, ${GLASS_PBR.metalness.toFixed(2)}, ${mask});`);
 }
 
-function propMat(kind) {
+function propMat(kind, wallMap) {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0.0 });
+  if (kind !== 'std') {
+    m.normalMap = wallMap || noiseNormalMap(923, 128, .38);
+    m.normalScale.set(.32, .32);
+  }
+  if (kind === 'wall') m.onBeforeCompile = function (sh) { wallNormals(sh); };
   if (kind === 'coastalBuilding') coastalFacade(m);
   if (kind === 'marketFront') {
     m.roughness = .50;
@@ -604,7 +688,13 @@ function buildWorld(mapIdx, quality) {
 
   /* instancing store: per chunk, per kind */
   const CH = 400, store = new Map(), kits = makeKits(map), mats = {}, rndG = mulberry32(map.seed * 4421 + 3);
-  const matFor = function (kind) { return mats[kind] || (mats[kind] = propMat(kind)); };
+  let wallMap;
+  const matFor = function (kind) {
+    if (kind === 'house' || kind === 'divideBarn') kind = 'wall';
+    else if (kind !== 'building' && kind !== 'coastalBuilding' && kind !== 'marketFront') kind = 'std';
+    if (kind !== 'std' && !wallMap) wallMap = noiseNormalMap(923, 128, .38);
+    return mats[kind] || (mats[kind] = propMat(kind, wallMap));
+  };
   const put = function (kind, x, y, z, sx, sy, sz, ry, col, lamp) {
     const cx = Math.floor(x / CH), cz = Math.floor(z / CH), key = cx * 4096 + cz;
     let ch = store.get(key); if (!ch) store.set(key, ch = { cx: cx, cz: cz, kinds: {} });
@@ -837,7 +927,7 @@ function buildWorld(mapIdx, quality) {
     const grp = new THREE.Group(); grp.userData.cx = (ch.cx + 0.5) * CH; grp.userData.cz = (ch.cz + 0.5) * CH;
     Object.keys(ch.kinds).forEach(function (kind) {
       const list = ch.kinds[kind], geoKey = kind === 'building' ? 'box' : kind, g = kits[geoKey] || kits.box;
-      const mat = kind === 'neon' ? (W.neonMat || (W.neonMat = fixtureMat(true))) : kind === 'lampHead' ? (W.lampMat || (W.lampMat = fixtureMat(false))) : matFor(kind === 'building' || kind === 'coastalBuilding' || kind === 'marketFront' ? kind : 'std');
+      const mat = kind === 'neon' ? (W.neonMat || (W.neonMat = fixtureMat(true))) : kind === 'lampHead' ? (W.lampMat || (W.lampMat = fixtureMat(false))) : matFor(kind);
       const im = new THREE.InstancedMesh(g, mat, list.length); im.frustumCulled = false;
       list.forEach(function (it, i) {
         im.setMatrixAt(i, it.m); im.setColorAt(i, it.c);
@@ -936,6 +1026,8 @@ function buildWorld(mapIdx, quality) {
     }
   };
   W.dispose = function () {
+    W.roadMesh.material.normalMap.dispose();
+    if (wallMap) wallMap.dispose();
     disposeTree(sc); W.terrain.userData.dispose(); Object.keys(mats).forEach(function (k) { mats[k].dispose(); });
     if (W.mapCanvas) W.mapCanvas = null;
   };

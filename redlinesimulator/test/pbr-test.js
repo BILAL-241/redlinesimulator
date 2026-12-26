@@ -36,11 +36,44 @@ vm.runInContext(`
       for (const n of [m.roughness, m.metalness]) assert(n >= 0 && n <= 1);
     }
   });
+  // Wrapped central differences must sum to zero around each row and column
+  // (allowing for quantization when converting the normals to RGB8).
+  for (const [seed, size, fine] of [[1729, 256, 1], [923, 128, .38]]) {
+    const tex = noiseNormalMap(seed, size, fine), pixels = tex.image.data;
+    assert.equal(tex.wrapS, THREE.RepeatWrapping);
+    assert.equal(tex.wrapT, THREE.RepeatWrapping);
+    assert.equal(tex.encoding, THREE.LinearEncoding);
+    assert(tex.generateMipmaps);
+    let energy = 0;
+    for (let i = 0; i < size; i++) {
+      let slopeX = 0, slopeY = 0;
+      for (let j = 0; j < size; j++) {
+        const a = 4 * (i * size + j), b = 4 * (j * size + i);
+        const x = pixels[a] - 127.5, y = pixels[a + 1] - 127.5, z = pixels[a + 2] - 127.5;
+        assert(z > 0 && Math.abs(Math.hypot(x, y, z) - 127.5) < .87);
+        energy += x * x + y * y;
+        slopeX += x / z;
+        slopeY += (pixels[b + 1] - 127.5) / (pixels[b + 2] - 127.5);
+      }
+      assert(Math.abs(slopeX) < .3 && Math.abs(slopeY) < .3);
+    }
+    assert(energy > 100 * size * size);
+  }
+  const road = { ...THREE.ShaderLib.standard };
+  roadNormals(road);
+  assert(road.vertexShader.includes('transformed.xz'));
+  assert(road.fragmentShader.includes('texture2D( normalMap, vDetailUV )'));
+  assert(road.fragmentShader.includes('dFdx( vDetailUV.st )'));
+  const shared = propMat('wall').normalMap;
+  assert(shared && !propMat('std').normalMap);
   for (const kind of ['building','marketFront','coastalBuilding']) {
     const sh = { ...THREE.ShaderLib.standard, uniforms: {} };
-    propMat(kind).onBeforeCompile(sh);
+    const mat = propMat(kind, shared);
+    assert.equal(mat.normalMap, shared);
+    mat.onBeforeCompile(sh);
+    assert(sh.fragmentShader.includes('mix(normal, smoothNormal,'));
     assert(sh.fragmentShader.includes('mix(roughnessFactor, 0.04,'));
     assert(sh.fragmentShader.includes('mix(metalnessFactor, 0.00,'));
   }
 `, ctx);
-console.log('PBR paint, garage, imported materials, lenses and window shaders OK');
+console.log('PBR paint, garage, imported materials, lenses, seamless normal maps and window shaders OK');

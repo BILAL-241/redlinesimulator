@@ -324,7 +324,13 @@ function buildShowroom(renderer) {
     const rg = g.createRadialGradient(w / 2, h * 0.78, 4, w / 2, h * 0.78, w * 0.4); rg.addColorStop(0, 'rgba(255,176,32,0.20)'); rg.addColorStop(1, 'rgba(255,176,32,0)'); g.fillStyle = rg; g.fillRect(0, 0, w, h);
   });
   bgTex.wrapS = bgTex.wrapT = THREE.ClampToEdgeWrapping;
-  const wall = new THREE.Mesh(new THREE.CylinderGeometry(34, 34, 26, 40, 1, true), new THREE.MeshStandardMaterial({ roughness: 0.88, metalness: 0, map: bgTex, side: THREE.BackSide })); wall.position.y = 12; root.add(wall);
+  const wallMat = new THREE.MeshStandardMaterial({
+    roughness: 0.88, metalness: 0, map: bgTex, side: THREE.BackSide,
+    normalMap: noiseNormalMap(923, 128, .38), normalScale: new THREE.Vector2(.22, .22)
+  });
+  wallMat.onBeforeCompile = function (sh) { detailUV(sh, 'vDetailUV = uv * vec2(107., 13.);'); };
+  const wall = new THREE.Mesh(new THREE.CylinderGeometry(34, 34, 26, 40, 1, true), wallMat);
+  wall.position.y = 12; root.add(wall);
   const floorTex = canvasTex(256, 256, function (g, w, h) { const gr = g.createRadialGradient(w / 2, h / 2, 4, w / 2, h / 2, w / 2); gr.addColorStop(0, '#222a3d'); gr.addColorStop(0.6, '#10141f'); gr.addColorStop(1, '#090b11'); g.fillStyle = gr; g.fillRect(0, 0, w, h); });
   floorTex.wrapS = floorTex.wrapT = THREE.ClampToEdgeWrapping;
   const floor = new THREE.Mesh(new THREE.CircleGeometry(34, 48), new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.62, metalness: 0.12, envMapIntensity: 0.35 })); floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; root.add(floor);
