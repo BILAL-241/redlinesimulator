@@ -306,10 +306,10 @@ function coastalBuildingGeo() {
 }
 
 function marketFrontGeo() {
-  const B = THREE.BoxGeometry, parts = [], glow = [];
-  const panel = function (w,h,d,x,y,z,c,light) {
+  const B = THREE.BoxGeometry, parts = [], glow = [], glass = [];
+  const panel = function (w,h,d,x,y,z,c,light,isGlass) {
     const g = new B(w,h,d);
-    for(let i=0;i<g.attributes.position.count;i++) glow.push(light || 0);
+    for(let i=0;i<g.attributes.position.count;i++) { glow.push(light || 0); glass.push(isGlass ? 1 : 0); }
     parts.push(cg(g,c,mat4(x,y,z,1,1,1)));
   };
   panel(.94,.86,.90,0,.49,0,'#223847');
@@ -317,10 +317,10 @@ function marketFrontGeo() {
   panel(1,.11,1,0,.945,0,'#eef4f3');
   for (const side of [-1,1]) {
     // Wide modern glass bays, bright interior panels and fine steel rails.
-    panel(.965,.72,.018,0,.443,side*.475,'#456b82');
+    panel(.965,.72,.018,0,.443,side*.475,'#456b82',0,true);
     for (let i=0;i<5;i++) {
       const x = (i-2)*.188;
-      panel(.174,.681,.008,x,.443,side*.487,i===2?'#80bfd1':'#a9d9da',.30);
+      panel(.174,.681,.008,x,.443,side*.487,i===2?'#80bfd1':'#a9d9da',.30,true);
       panel(.164,.13,.006,x,.280,side*.493,i%2?'#f6d399':'#c6eaf0',.83);
       panel(.008,.70,.017,x+.092,.444,side*.482,'#233c4b');
     }
@@ -329,6 +329,7 @@ function marketFrontGeo() {
     panel(.98,.014,.021,0,.693,side*.488,'#f3faf4',1);
   }
   const g = mergeC(parts);
+  g.setAttribute('marketGlass',new THREE.Float32BufferAttribute(glass,1));
   g.setAttribute('marketGlow',new THREE.Float32BufferAttribute(glow,1));
   return g;
 }
@@ -388,7 +389,7 @@ function makeKits(map) {
 // Horizontal structural bands and thin curtain-wall mullions, not masonry with punched windows.
 // Both daylight sheen and lit interiors are part of this one opaque material; no glass passes/lights.
 function coastalFacade(mat) {
-  mat.roughness = 0.5; mat.metalness = 0.07;
+  mat.roughness = 0.66; mat.metalness = 0.07;
   mat.extensions = { derivatives: true };
   mat.onBeforeCompile = function (sh) {
     sh.uniforms.uNight = NIGHT;
@@ -443,10 +444,28 @@ function coastalFacade(mat) {
           cfLit = (cfRoom*.62+.23+.43*cfLobby)*cfGlazedFace*(.75+.25*cfUV.y);
         } else if (vCFstyle.y > 1.5) diffuseColor.rgb = cfTrim * .37;
         else diffuseColor.rgb = cfTrim * (cfFace.y > .5 ? .69 : .97);`)
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = mix(.66,.23,cfGlazedFace);')
-      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n metalnessFactor = mix(.07,.31,cfGlazedFace);')
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance += mix(vec3(.84,.55,.31),vec3(.42,.67,.80),step(.57,vCFstyle.x)) * cfLit * uNight * .49;');
+    glazeWindows(sh, 'cfGlazedFace');
   };
+}
+
+// Preserve instanced colours (including broken lamps) in the emissive channel.
+function fixtureMat(neon) {
+  const mat = new THREE.MeshStandardMaterial({ ...GLASS_PBR, toneMapped: !neon });
+  mat.onBeforeCompile = function (sh) {
+    sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>',
+      '#include <emissivemap_fragment>\n totalEmissiveRadiance += diffuseColor.rgb; diffuseColor.rgb *= .08;');
+  };
+  return mat;
+}
+
+// Window masks keep glass and surrounding walls in one draw call.
+function glazeWindows(sh, mask) {
+  sh.fragmentShader = sh.fragmentShader
+    .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+      roughnessFactor = mix(roughnessFactor, ${GLASS_PBR.roughness.toFixed(2)}, ${mask});`)
+    .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
+      metalnessFactor = mix(metalnessFactor, ${GLASS_PBR.metalness.toFixed(2)}, ${mask});`);
 }
 
 function propMat(kind) {
@@ -456,10 +475,11 @@ function propMat(kind) {
     m.roughness = .50;
     m.onBeforeCompile = function(sh) {
       sh.uniforms.uNight = NIGHT;
-      sh.vertexShader = sh.vertexShader.replace('#include <common>','#include <common>\nattribute float marketGlow; varying float vMarketGlow;')
-        .replace('#include <begin_vertex>','#include <begin_vertex>\n vMarketGlow = marketGlow;');
-      sh.fragmentShader = sh.fragmentShader.replace('#include <common>','#include <common>\n varying float vMarketGlow; uniform float uNight;')
+      sh.vertexShader = sh.vertexShader.replace('#include <common>','#include <common>\nattribute float marketGlass; attribute float marketGlow; varying float vMarketGlass; varying float vMarketGlow;')
+        .replace('#include <begin_vertex>','#include <begin_vertex>\n vMarketGlass = marketGlass; vMarketGlow = marketGlow;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>','#include <common>\n varying float vMarketGlass; varying float vMarketGlow; uniform float uNight;')
         .replace('#include <emissivemap_fragment>','#include <emissivemap_fragment>\n totalEmissiveRadiance += diffuseColor.rgb * vMarketGlow * uNight * .78;');
+      glazeWindows(sh, 'vMarketGlass');
     };
   }
   if (kind === 'building') {
@@ -471,6 +491,7 @@ function propMat(kind) {
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vBP; varying vec3 vBN; varying float vSeed; uniform float uNight; float bh(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }')
         .replace('#include <color_fragment>', '#include <color_fragment>\n float bwin = 0.0; float blit = 0.0; vec3 ban = abs(vBN);\n if (ban.y < 0.5) { float u = ban.x > ban.z ? vBP.z : vBP.x; vec2 g = vec2(u/3.4, vBP.y/3.8); vec2 id = floor(g); vec2 f = fract(g); bwin = step(0.2,f.x)*step(f.x,0.8)*step(0.24,f.y)*step(f.y,0.76)*step(3.0, vBP.y); blit = step(0.5, bh(id + vSeed)) * bwin; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.15,0.21,0.29) * (0.9 + 0.2*bh(vec2(floor(vBP.y/3.8), vSeed))), bwin * 0.8); }\n diffuseColor.rgb *= mix(0.62, 1.0, smoothstep(0.0, 6.0, vBP.y)) * (0.93 + 0.14 * bh(vec2(floor(vBP.y / 3.8), vSeed + 7.0)));')
         .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance += vec3(1.0,0.7,0.38) * blit * uNight * 1.15;');
+      glazeWindows(sh, 'bwin');
     };
   }
   return m;
@@ -478,7 +499,7 @@ function propMat(kind) {
 
 /* ---------- water ---------- */
 function makeWater(map, y) {
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(14000, 14000), new THREE.MeshStandardMaterial({ color: lin(map.theme === 'sakura' ? '#2f7f9a' : '#1d4a6a'), roughness: 0.14, metalness: 0.25, transparent: true, opacity: 0.88 }));
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(14000, 14000), new THREE.MeshStandardMaterial({ color: lin(map.theme === 'sakura' ? '#2f7f9a' : '#1d4a6a'), roughness: 0.14, metalness: 0, transparent: true, opacity: 0.88 }));
   m.rotation.x = -Math.PI / 2; m.position.y = y; m.frustumCulled = false; m.renderOrder = 1; return m;
 }
 
@@ -816,7 +837,7 @@ function buildWorld(mapIdx, quality) {
     const grp = new THREE.Group(); grp.userData.cx = (ch.cx + 0.5) * CH; grp.userData.cz = (ch.cz + 0.5) * CH;
     Object.keys(ch.kinds).forEach(function (kind) {
       const list = ch.kinds[kind], geoKey = kind === 'building' ? 'box' : kind, g = kits[geoKey] || kits.box;
-      const mat = kind === 'neon' ? (W.neonMat || (W.neonMat = new THREE.MeshBasicMaterial({color:0xffffff,toneMapped:false}))) : kind === 'lampHead' ? (W.lampMat || (W.lampMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.85, 0.5), vertexColors: false, fog: true }))) : matFor(kind === 'building' || kind === 'coastalBuilding' || kind === 'marketFront' ? kind : 'std');
+      const mat = kind === 'neon' ? (W.neonMat || (W.neonMat = fixtureMat(true))) : kind === 'lampHead' ? (W.lampMat || (W.lampMat = fixtureMat(false))) : matFor(kind === 'building' || kind === 'coastalBuilding' || kind === 'marketFront' ? kind : 'std');
       const im = new THREE.InstancedMesh(g, mat, list.length); im.frustumCulled = false;
       list.forEach(function (it, i) {
         im.setMatrixAt(i, it.m); im.setColorAt(i, it.c);

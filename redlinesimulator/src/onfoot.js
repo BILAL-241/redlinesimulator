@@ -173,7 +173,7 @@ Object.assign(Game, {
       const car = pool[Math.floor(Math.random() * pool.length)], mods = defaultMods(); mods.paint = 0; mods.tint = 2;
       const mesh = buildCarMesh(car, profileFor(car.id, mods), { noDriver: true, low: true, noShadow: true });
       const roof = (mesh.userData.api && mesh.userData.api.dims.roof) || 1.5, dims = mesh.userData.api.dims;
-      const bar = new THREE.Group(), red = new THREE.MeshBasicMaterial({ color: 0xff3030 }), blue = new THREE.MeshBasicMaterial({ color: 0x3080ff });
+      const bar = new THREE.Group(), red = new THREE.MeshStandardMaterial({ ...GLASS_PBR, color: 0x300000, emissive: 0xff3030 }), blue = new THREE.MeshStandardMaterial({ ...GLASS_PBR, color: 0x001030, emissive: 0x3080ff });
       const bl = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.16, 0.22), red), br = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.16, 0.22), blue);
       bl.position.set(-0.28, 0, 0); br.position.set(0.28, 0, 0); bar.add(bl, br); bar.position.set(0, roof + 0.12, 0); mesh.add(bar);
       const c = { mesh: mesh, bl: bl, br: br, x: pt.x, z: pt.z, h: Math.atan2(p.x - pt.x, p.z - pt.z), y: 0, vx: 0, vz: 0, vf: 0, speed: 0, halfL: dims.L / 2, halfW: 0.95, mass: 1.2, flash: 0 };

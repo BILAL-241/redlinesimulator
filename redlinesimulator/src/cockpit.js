@@ -14,8 +14,9 @@ const Cockpit = (() => {
  });
  function build(name){
   const data=presets[name],root=new THREE.Group();
-  const dark=new THREE.MeshBasicMaterial({color:data.dash}),soft=new THREE.MeshBasicMaterial({color:data.wheel});
-  const seam=new THREE.MeshBasicMaterial({color:0x4e545a}),trim=new THREE.MeshBasicMaterial({color:data.accent});
+  const surface=(color,roughness,metalness)=>new THREE.MeshStandardMaterial({color,roughness,metalness});
+  const dark=surface(data.dash,.78,0),soft=surface(data.wheel,.86,0);
+  const seam=surface(0x4e545a,.6,0),trim=surface(data.accent,.32,.7);
   const add=(parent,geo,mat,x,y,z)=>{const m=new THREE.Mesh(geo,mat);m.position.set(x,y,z);parent.add(m);return m;};
   const box=(parent,mat,x,y,z,w,h,d)=>add(parent,new THREE.BoxGeometry(w,h,d),mat,x,y,z);
   box(root,dark,.11,-.60,-.98,2.60,.55,.64);
@@ -28,7 +29,7 @@ const Cockpit = (() => {
   const dash=box(root,soft,data.offset,-.175,-.80,.42,.22,.085);
   const c=document.createElement('canvas'); c.width=512;c.height=252;const g=c.getContext('2d');
   const tex=new THREE.CanvasTexture(c);tex.encoding=THREE.sRGBEncoding;
-  const display=new THREE.MeshBasicMaterial({map:tex,toneMapped:false});
+  const display=new THREE.MeshStandardMaterial({color:0,emissive:0xffffff,emissiveMap:tex,roughness:.04,metalness:0,envMapIntensity:.08,toneMapped:false});
   add(root,new THREE.PlaneGeometry(.38,.184),display,dash.position.x,dash.position.y,dash.position.z+.046);
   const wheel=new THREE.Group();wheel.position.set(data.offset,-.355,-.57);root.add(wheel);
   add(wheel,new THREE.TorusGeometry(.155,.019,13,42),soft,0,0,0);

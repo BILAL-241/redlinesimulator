@@ -332,11 +332,22 @@ function buildWheelParts(style, R, w, low, caliperHex, allTerrain) {
 /* ------------------------- materials ------------------------- */
 const CarMats = new Set();
 function regMat(m) { CarMats.add(m); return m; }
+function carPaint(hex, fin) {
+  return regMat(new THREE.MeshPhysicalMaterial({
+    color: lin(hex), metalness: fin.metal, roughness: PAINT_ROUGHNESS,
+    clearcoat: fin.clear, clearcoatRoughness: 0.04, envMapIntensity: 0.9
+  }));
+}
+function carGlass(prof) {
+  return regMat(new THREE.MeshPhysicalMaterial({
+    ...GLASS_PBR, color: lin('#06090d'), transparent: true,
+    opacity: 0.3 + TINTS[prof.tint][1] * 0.68, envMapIntensity: 1.6
+  }));
+}
 function makeCarMats(prof) {
-  const fin = FINISHES[prof.finish], hex = prof.customPaint || PAINTS[prof.paint][1];
   const M = {};
-  M.paint = regMat(new THREE.MeshPhysicalMaterial({ color: lin(hex), metalness: fin.metal, roughness: fin.rough, clearcoat: fin.clear, clearcoatRoughness: 0.04, envMapIntensity: 0.9 }));
-  M.glass = regMat(new THREE.MeshPhysicalMaterial({ color: lin('#06090d'), metalness: 0.85, roughness: 0.03, transparent: true, opacity: 0.3 + TINTS[prof.tint][1] * 0.68, envMapIntensity: 1.6 }));
+  M.paint = carPaint(prof.customPaint || PAINTS[prof.paint][1], FINISHES[prof.finish]);
+  M.glass = carGlass(prof);
   M.trim = regMat(new THREE.MeshStandardMaterial({ color: lin('#0c0d10'), roughness: 0.5, metalness: 0.3 }));
   M.chrome = regMat(new THREE.MeshStandardMaterial({ color: lin('#e4e7ec'), roughness: 0.12, metalness: 1.0, envMapIntensity: 1.4 }));
   M.rubber = regMat(new THREE.MeshStandardMaterial({ color: lin('#0b0b0d'), roughness: 0.9, metalness: 0 }));
@@ -344,10 +355,10 @@ function makeCarMats(prof) {
   M.dark = regMat(new THREE.MeshStandardMaterial({ color: lin('#121317'), roughness: 0.7, metalness: 0.4 }));
   M.disc = regMat(new THREE.MeshStandardMaterial({ color: lin('#8a8e96'), roughness: 0.4, metalness: 0.9 }));
   const brakeStage = prof.perf ? prof.perf.brakes : 0;
-  M.caliper = regMat(new THREE.MeshStandardMaterial({ color: lin(['#2a2d33', '#d9202b', '#ffb020', '#27d3ff'][brakeStage]), roughness: 0.4, metalness: 0.5 }));
+  M.caliper = regMat(new THREE.MeshStandardMaterial({ color: lin(['#2a2d33', '#d9202b', '#ffb020', '#27d3ff'][brakeStage]), roughness: PAINT_ROUGHNESS, metalness: 0.5 }));
   M.interior = regMat(new THREE.MeshStandardMaterial({ color: lin('#1d2027'), roughness: 0.85, metalness: 0 }));
-  M.head = regMat(new THREE.MeshStandardMaterial({ color: lin('#fff6e0'), emissive: lin('#fff1d0'), emissiveIntensity: 1.2, roughness: 0.2 }));
-  M.tail = regMat(new THREE.MeshStandardMaterial({ color: lin('#3a0508'), emissive: lin('#ff1220'), emissiveIntensity: 0.9, roughness: 0.3 }));
+  M.head = regMat(new THREE.MeshStandardMaterial({ color: lin('#fff6e0'), emissive: lin('#fff1d0'), emissiveIntensity: 1.2, ...GLASS_PBR }));
+  M.tail = regMat(new THREE.MeshStandardMaterial({ color: lin('#3a0508'), emissive: lin('#ff1220'), emissiveIntensity: 0.9, ...GLASS_PBR }));
   M.stripe = regMat(new THREE.MeshStandardMaterial({ color: lin(STRIPE_COLORS[prof.stripeColor][1]), roughness: 0.35, metalness: 0.1 }));
   return M;
 }
@@ -789,7 +800,7 @@ function buildCarMesh(car, prof, opts) {
   const fn = buildBodyLoft(sh, bag, holder);
   if(sunsetBody(sh)) {
     M.chrome.roughness = .29; M.chrome.metalness = .82;
-    M.upholstery = regMat(new THREE.MeshStandardMaterial({ color: lin('#e5cda7'), roughness: .72 }));
+    M.upholstery = regMat(new THREE.MeshStandardMaterial({ color: lin('#e5cda7'), roughness: .72, metalness: 0 }));
     sunsetDetails(bag, sh, fn);
   } else {
     buildGreenhouse(sh, bag, fn);
@@ -870,7 +881,7 @@ function glowTexture() {
 }
 
 /* ------------------------------ DRIVER ------------------------------ */
-function stdMat(color, o) { return new THREE.MeshStandardMaterial(Object.assign({ color: lin(color), roughness: 0.6, metalness: 0.1 }, o || {})); }
+function stdMat(color, o) { return new THREE.MeshStandardMaterial(Object.assign({ color: lin(color), roughness: 0.6, metalness: 0 }, o || {})); }
 function buildDriver(d, o) {
   o = o || {};
   const g = new THREE.Group();
@@ -962,7 +973,7 @@ function buildDriver(d, o) {
   }
   if (helm > 0) {
     const hm = stdMat(HELMET_COLORS[d.helmetColor], { roughness: 0.25, metalness: 0.3 });
-    if (helm === 1) { g.add(sph(0.17, hm, 0, hy + 0.01, -0.005)); g.add(bx(0.26, 0.09, 0.1, stdMat('#0a1118', { roughness: 0.05, metalness: 0.8 }), 0, hy + 0.02, 0.12)); }
+    if (helm === 1) { g.add(sph(0.17, hm, 0, hy + 0.01, -0.005)); g.add(bx(0.26, 0.09, 0.1, stdMat('#0a1118', GLASS_PBR), 0, hy + 0.02, 0.12)); }
     else if (helm === 2) { const m = new THREE.Mesh(new THREE.SphereGeometry(0.165, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.58), hm); m.position.set(0, hy + 0.01, -0.005); g.add(m); }
     else { const m = new THREE.Mesh(new THREE.SphereGeometry(0.14, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), hm); m.position.set(0, hy + 0.025, -0.005); g.add(m); g.add(bx(0.2, 0.015, 0.12, hm, 0, hy + 0.045, 0.14)); }
   }

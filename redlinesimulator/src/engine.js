@@ -324,14 +324,14 @@ function buildShowroom(renderer) {
     const rg = g.createRadialGradient(w / 2, h * 0.78, 4, w / 2, h * 0.78, w * 0.4); rg.addColorStop(0, 'rgba(255,176,32,0.20)'); rg.addColorStop(1, 'rgba(255,176,32,0)'); g.fillStyle = rg; g.fillRect(0, 0, w, h);
   });
   bgTex.wrapS = bgTex.wrapT = THREE.ClampToEdgeWrapping;
-  const wall = new THREE.Mesh(new THREE.CylinderGeometry(34, 34, 26, 40, 1, true), new THREE.MeshBasicMaterial({ map: bgTex, side: THREE.BackSide })); wall.position.y = 12; root.add(wall);
+  const wall = new THREE.Mesh(new THREE.CylinderGeometry(34, 34, 26, 40, 1, true), new THREE.MeshStandardMaterial({ roughness: 0.88, metalness: 0, map: bgTex, side: THREE.BackSide })); wall.position.y = 12; root.add(wall);
   const floorTex = canvasTex(256, 256, function (g, w, h) { const gr = g.createRadialGradient(w / 2, h / 2, 4, w / 2, h / 2, w / 2); gr.addColorStop(0, '#222a3d'); gr.addColorStop(0.6, '#10141f'); gr.addColorStop(1, '#090b11'); g.fillStyle = gr; g.fillRect(0, 0, w, h); });
   floorTex.wrapS = floorTex.wrapT = THREE.ClampToEdgeWrapping;
   const floor = new THREE.Mesh(new THREE.CircleGeometry(34, 48), new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.62, metalness: 0.12, envMapIntensity: 0.35 })); floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; root.add(floor);
   const tt = new THREE.Group();
   const base = new THREE.Mesh(new THREE.CylinderGeometry(4.1, 4.3, 0.18, 56), new THREE.MeshStandardMaterial({ color: lin('#232a3b'), roughness: 0.4, metalness: 0.5 })); base.position.y = 0.09; base.receiveShadow = true; tt.add(base);
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(4.15, 0.04, 8, 72), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.95, 0.6, 0.12) })); ring.rotation.x = Math.PI / 2; ring.position.y = 0.19; tt.add(ring); root.add(tt);
-  const strip = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 1.5, 1.9) });
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(4.15, 0.04, 8, 72), new THREE.MeshStandardMaterial({ color: 0x241609, roughness: 0.24, metalness: 0, emissive: new THREE.Color(0.95, 0.6, 0.12) })); ring.rotation.x = Math.PI / 2; ring.position.y = 0.19; tt.add(ring); root.add(tt);
+  const strip = new THREE.MeshStandardMaterial({ color: 0x16171b, roughness: 0.24, metalness: 0, emissive: new THREE.Color(1.4, 1.5, 1.9) });
   for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2, s = box(0.25, 0.1, 9, strip, Math.cos(a) * 11, 14, Math.sin(a) * 11); s.rotation.y = -a; root.add(s); }
   const key = new THREE.SpotLight(0xffffff, 1.7, 70, 0.6, 0.6, 1); key.position.set(8, 14, 9); key.target.position.set(0, 0.6, 0); key.castShadow = true; key.shadow.mapSize.set(1024, 1024); key.shadow.bias = -0.0003;
   const rim = new THREE.SpotLight(lin('#ffb020'), 0.9, 70, 0.7, 0.6, 1); rim.position.set(-9, 6, -9); rim.target.position.set(0, 0.8, 0);
@@ -388,7 +388,7 @@ const Garage = {
   setPaintLive: function () {
     if (!this.car || !this.mods) return;
     const hex = this.mods.customPaint || PAINTS[this.mods.paint][1], f = FINISHES[this.mods.finish], m = this.car.userData.api.bodyMat;
-    m.color.copy(lin(hex)); m.metalness = f.metal; m.roughness = f.rough; m.clearcoat = f.clear;
+    m.color.copy(lin(hex)); m.metalness = f.metal; m.roughness = PAINT_ROUGHNESS; m.clearcoat = f.clear;
   },
   update: function (dt) {
     const o = this.o, cam = this.camera; this.idle += dt;

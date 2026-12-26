@@ -91,13 +91,12 @@ const CarModels = {
     model.position.set(-T.cx, -T.minY, -T.cz); body.add(model);
 
     const fin = FINISHES[prof.finish], hex = prof.customPaint || PAINTS[prof.paint][1];
-    const physical = function (color, o) { return regMat(new THREE.MeshPhysicalMaterial(Object.assign({ color: lin(color), metalness: fin.metal, roughness: fin.rough, clearcoat: fin.clear, clearcoatRoughness: 0.04, envMapIntensity: 0.9 }, o || {}))); };
-    const paint1 = physical(hex);
-    const paint2 = physical('#' + new THREE.Color(hex).multiplyScalar(0.55).getHexString());
-    const glass = regMat(new THREE.MeshPhysicalMaterial({ color: lin('#06090d'), metalness: 0.85, roughness: 0.03, transparent: true, opacity: 0.3 + TINTS[prof.tint][1] * 0.68, envMapIntensity: 1.6 }));
+    const paint1 = carPaint(hex, fin);
+    const paint2 = carPaint('#' + new THREE.Color(hex).multiplyScalar(0.55).getHexString(), fin);
+    const glass = carGlass(prof);
     const rim = regMat(new THREE.MeshStandardMaterial({ color: lin(WHEEL_COLORS[prof.wheelColor][1]), roughness: 0.22, metalness: 0.92, envMapIntensity: 1.3 }));
-    const head = regMat(new THREE.MeshStandardMaterial({ color: lin('#fff6e0'), emissive: lin('#fff1d0'), emissiveIntensity: 1.2, roughness: 0.2 }));
-    const tail = regMat(new THREE.MeshStandardMaterial({ color: lin('#3a0508'), emissive: lin('#ff1220'), emissiveIntensity: 0.9, roughness: 0.3 }));
+    const head = regMat(new THREE.MeshStandardMaterial({ color: lin('#fff6e0'), emissive: lin('#fff1d0'), emissiveIntensity: 1.2, ...GLASS_PBR }));
+    const tail = regMat(new THREE.MeshStandardMaterial({ color: lin('#3a0508'), emissive: lin('#ff1220'), emissiveIntensity: 0.9, ...GLASS_PBR }));
 
     const heads = [], tails = [];
     // Materials are chosen by the mesh name first (lights, glass, wheels, body panels), then by material name.
@@ -105,11 +104,19 @@ const CarModels = {
       const n = (m && m.name) || '', mn = (mesh && mesh.name) || '';
       if (/Headlight/.test(mn) || /Headlight/.test(n)) { heads.push(head); return head; }
       if (/Taillight|Turnsignal|Brakelight/.test(mn) || /Brakelight|Taillight/.test(n)) { tails.push(tail); return tail; }
-      if (/Glass|Windshield|Window/.test(mn) || /^Glass/.test(n)) return glass;
+      if (/glass|windshield|windscreen|window/i.test(mn + " " + n)) return glass;
       if (/Rim|mesh_20|Brake|Disc|Wheel|mesh_19/.test(mn) || /^Rim/.test(n)) return rim;
       if (/^Paint 1/.test(n) || n === 'ToyCar') return paint1;
       if (/^Paint 2/.test(n)) return paint2;
       if (/^Body/.test(mn) && /Palette|Paint/.test(n)) return paint1;
+      // Keep authored PBR maps. Convert unlit GLTF surfaces without mutating the template.
+      if (m && m.isMeshBasicMaterial) {
+        return regMat(new THREE.MeshStandardMaterial({
+          color: m.color, map: m.map, vertexColors: m.vertexColors, side: m.side,
+          transparent: m.transparent, opacity: m.opacity, alphaTest: m.alphaTest,
+          alphaMap: m.alphaMap, depthWrite: m.depthWrite, roughness: 0.65, metalness: 0
+        }));
+      }
       return m;
     };
     model.traverse(function (o) {

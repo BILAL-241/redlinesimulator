@@ -88,11 +88,14 @@ const PAINTS = [
   ['Pearl White', '#f3f1ec'], ['Silver', '#b8bcc4'], ['Graphite', '#3a3e46'], ['Onyx', '#0d0e11'],
   ['Mulberry Wine', '#663451'], ['Flamingo Coral', '#ed6254'], ['Seafoam', '#9cdece']
 ];
+// The base paint stays consistent. Finish options control flakes and clearcoat.
+const PAINT_ROUGHNESS = 0.38;
+const GLASS_PBR = Object.freeze({ roughness: 0.04, metalness: 0 });
 const FINISHES = [
-  { id: 'gloss',    name: 'Gloss',    metal: 0.25, rough: 0.16, clear: 1.0 },
-  { id: 'matte',    name: 'Matte',    metal: 0.05, rough: 0.82, clear: 0.0 },
-  { id: 'metallic', name: 'Metallic', metal: 0.85, rough: 0.26, clear: 0.8 },
-  { id: 'satin',    name: 'Satin',    metal: 0.4,  rough: 0.5,  clear: 0.3 }
+  { id: 'gloss',    name: 'Gloss',    metal: 0.25, clear: 1.0 },
+  { id: 'matte',    name: 'Matte',    metal: 0.05, clear: 0.0 },
+  { id: 'metallic', name: 'Metallic', metal: 0.85, clear: 0.8 },
+  { id: 'satin',    name: 'Satin',    metal: 0.4,  clear: 0.3 }
 ];
 const WHEEL_STYLES = ['Five Spoke', 'Mesh', 'Turbine', 'Disc', 'Split Spoke'];
 const WHEEL_COLORS = [['Chrome','#d4d8de'], ['Black','#15161a'], ['Gold','#d9a82e'], ['Bronze','#8b5a2b'], ['White','#f3f3f3'], ['Red','#d9202b'], ['Blue','#2a5bd7']];

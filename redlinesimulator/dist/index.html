@@ -756,11 +756,14 @@ const PAINTS = [
   ['Pearl White', '#f3f1ec'], ['Silver', '#b8bcc4'], ['Graphite', '#3a3e46'], ['Onyx', '#0d0e11'],
   ['Mulberry Wine', '#663451'], ['Flamingo Coral', '#ed6254'], ['Seafoam', '#9cdece']
 ];
+// The base paint stays consistent. Finish options control flakes and clearcoat.
+const PAINT_ROUGHNESS = 0.38;
+const GLASS_PBR = Object.freeze({ roughness: 0.04, metalness: 0 });
 const FINISHES = [
-  { id: 'gloss',    name: 'Gloss',    metal: 0.25, rough: 0.16, clear: 1.0 },
-  { id: 'matte',    name: 'Matte',    metal: 0.05, rough: 0.82, clear: 0.0 },
-  { id: 'metallic', name: 'Metallic', metal: 0.85, rough: 0.26, clear: 0.8 },
-  { id: 'satin',    name: 'Satin',    metal: 0.4,  rough: 0.5,  clear: 0.3 }
+  { id: 'gloss',    name: 'Gloss',    metal: 0.25, clear: 1.0 },
+  { id: 'matte',    name: 'Matte',    metal: 0.05, clear: 0.0 },
+  { id: 'metallic', name: 'Metallic', metal: 0.85, clear: 0.8 },
+  { id: 'satin',    name: 'Satin',    metal: 0.4,  clear: 0.3 }
 ];
 const WHEEL_STYLES = ['Five Spoke', 'Mesh', 'Turbine', 'Disc', 'Split Spoke'];
 const WHEEL_COLORS = [['Chrome','#d4d8de'], ['Black','#15161a'], ['Gold','#d9a82e'], ['Bronze','#8b5a2b'], ['White','#f3f3f3'], ['Red','#d9202b'], ['Blue','#2a5bd7']];
@@ -1352,11 +1355,22 @@ function buildWheelParts(style, R, w, low, caliperHex, allTerrain) {
 /* ------------------------- materials ------------------------- */
 const CarMats = new Set();
 function regMat(m) { CarMats.add(m); return m; }
+function carPaint(hex, fin) {
+  return regMat(new THREE.MeshPhysicalMaterial({
+    color: lin(hex), metalness: fin.metal, roughness: PAINT_ROUGHNESS,
+    clearcoat: fin.clear, clearcoatRoughness: 0.04, envMapIntensity: 0.9
+  }));
+}
+function carGlass(prof) {
+  return regMat(new THREE.MeshPhysicalMaterial({
+    ...GLASS_PBR, color: lin('#06090d'), transparent: true,
+    opacity: 0.3 + TINTS[prof.tint][1] * 0.68, envMapIntensity: 1.6
+  }));
+}
 function makeCarMats(prof) {
-  const fin = FINISHES[prof.finish], hex = prof.customPaint || PAINTS[prof.paint][1];
   const M = {};
-  M.paint = regMat(new THREE.MeshPhysicalMaterial({ color: lin(hex), metalness: fin.metal, roughness: fin.rough, clearcoat: fin.clear, clearcoatRoughness: 0.04, envMapIntensity: 0.9 }));
-  M.glass = regMat(new THREE.MeshPhysicalMaterial({ color: lin('#06090d'), metalness: 0.85, roughness: 0.03, transparent: true, opacity: 0.3 + TINTS[prof.tint][1] * 0.68, envMapIntensity: 1.6 }));
+  M.paint = carPaint(prof.customPaint || PAINTS[prof.paint][1], FINISHES[prof.finish]);
+  M.glass = carGlass(prof);
   M.trim = regMat(new THREE.MeshStandardMaterial({ color: lin('#0c0d10'), roughness: 0.5, metalness: 0.3 }));
   M.chrome = regMat(new THREE.MeshStandardMaterial({ color: lin('#e4e7ec'), roughness: 0.12, metalness: 1.0, envMapIntensity: 1.4 }));
   M.rubber = regMat(new THREE.MeshStandardMaterial({ color: lin('#0b0b0d'), roughness: 0.9, metalness: 0 }));
@@ -1364,10 +1378,10 @@ function makeCarMats(prof) {
   M.dark = regMat(new THREE.MeshStandardMaterial({ color: lin('#121317'), roughness: 0.7, metalness: 0.4 }));
   M.disc = regMat(new THREE.MeshStandardMaterial({ color: lin('#8a8e96'), roughness: 0.4, metalness: 0.9 }));
   const brakeStage = prof.perf ? prof.perf.brakes : 0;
-  M.caliper = regMat(new THREE.MeshStandardMaterial({ color: lin(['#2a2d33', '#d9202b', '#ffb020', '#27d3ff'][brakeStage]), roughness: 0.4, metalness: 0.5 }));
+  M.caliper = regMat(new THREE.MeshStandardMaterial({ color: lin(['#2a2d33', '#d9202b', '#ffb020', '#27d3ff'][brakeStage]), roughness: PAINT_ROUGHNESS, metalness: 0.5 }));
   M.interior = regMat(new THREE.MeshStandardMaterial({ color: lin('#1d2027'), roughness: 0.85, metalness: 0 }));
-  M.head = regMat(new THREE.MeshStandardMaterial({ color: lin('#fff6e0'), emissive: lin('#fff1d0'), emissiveIntensity: 1.2, roughness: 0.2 }));
-  M.tail = regMat(new THREE.MeshStandardMaterial({ color: lin('#3a0508'), emissive: lin('#ff1220'), emissiveIntensity: 0.9, roughness: 0.3 }));
+  M.head = regMat(new THREE.MeshStandardMaterial({ color: lin('#fff6e0'), emissive: lin('#fff1d0'), emissiveIntensity: 1.2, ...GLASS_PBR }));
+  M.tail = regMat(new THREE.MeshStandardMaterial({ color: lin('#3a0508'), emissive: lin('#ff1220'), emissiveIntensity: 0.9, ...GLASS_PBR }));
   M.stripe = regMat(new THREE.MeshStandardMaterial({ color: lin(STRIPE_COLORS[prof.stripeColor][1]), roughness: 0.35, metalness: 0.1 }));
   return M;
 }
@@ -1809,7 +1823,7 @@ function buildCarMesh(car, prof, opts) {
   const fn = buildBodyLoft(sh, bag, holder);
   if(sunsetBody(sh)) {
     M.chrome.roughness = .29; M.chrome.metalness = .82;
-    M.upholstery = regMat(new THREE.MeshStandardMaterial({ color: lin('#e5cda7'), roughness: .72 }));
+    M.upholstery = regMat(new THREE.MeshStandardMaterial({ color: lin('#e5cda7'), roughness: .72, metalness: 0 }));
     sunsetDetails(bag, sh, fn);
   } else {
     buildGreenhouse(sh, bag, fn);
@@ -1890,7 +1904,7 @@ function glowTexture() {
 }
 
 /* ------------------------------ DRIVER ------------------------------ */
-function stdMat(color, o) { return new THREE.MeshStandardMaterial(Object.assign({ color: lin(color), roughness: 0.6, metalness: 0.1 }, o || {})); }
+function stdMat(color, o) { return new THREE.MeshStandardMaterial(Object.assign({ color: lin(color), roughness: 0.6, metalness: 0 }, o || {})); }
 function buildDriver(d, o) {
   o = o || {};
   const g = new THREE.Group();
@@ -1982,7 +1996,7 @@ function buildDriver(d, o) {
   }
   if (helm > 0) {
     const hm = stdMat(HELMET_COLORS[d.helmetColor], { roughness: 0.25, metalness: 0.3 });
-    if (helm === 1) { g.add(sph(0.17, hm, 0, hy + 0.01, -0.005)); g.add(bx(0.26, 0.09, 0.1, stdMat('#0a1118', { roughness: 0.05, metalness: 0.8 }), 0, hy + 0.02, 0.12)); }
+    if (helm === 1) { g.add(sph(0.17, hm, 0, hy + 0.01, -0.005)); g.add(bx(0.26, 0.09, 0.1, stdMat('#0a1118', GLASS_PBR), 0, hy + 0.02, 0.12)); }
     else if (helm === 2) { const m = new THREE.Mesh(new THREE.SphereGeometry(0.165, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.58), hm); m.position.set(0, hy + 0.01, -0.005); g.add(m); }
     else { const m = new THREE.Mesh(new THREE.SphereGeometry(0.14, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), hm); m.position.set(0, hy + 0.025, -0.005); g.add(m); g.add(bx(0.2, 0.015, 0.12, hm, 0, hy + 0.045, 0.14)); }
   }
@@ -2106,13 +2120,12 @@ const CarModels = {
     model.position.set(-T.cx, -T.minY, -T.cz); body.add(model);
 
     const fin = FINISHES[prof.finish], hex = prof.customPaint || PAINTS[prof.paint][1];
-    const physical = function (color, o) { return regMat(new THREE.MeshPhysicalMaterial(Object.assign({ color: lin(color), metalness: fin.metal, roughness: fin.rough, clearcoat: fin.clear, clearcoatRoughness: 0.04, envMapIntensity: 0.9 }, o || {}))); };
-    const paint1 = physical(hex);
-    const paint2 = physical('#' + new THREE.Color(hex).multiplyScalar(0.55).getHexString());
-    const glass = regMat(new THREE.MeshPhysicalMaterial({ color: lin('#06090d'), metalness: 0.85, roughness: 0.03, transparent: true, opacity: 0.3 + TINTS[prof.tint][1] * 0.68, envMapIntensity: 1.6 }));
+    const paint1 = carPaint(hex, fin);
+    const paint2 = carPaint('#' + new THREE.Color(hex).multiplyScalar(0.55).getHexString(), fin);
+    const glass = carGlass(prof);
     const rim = regMat(new THREE.MeshStandardMaterial({ color: lin(WHEEL_COLORS[prof.wheelColor][1]), roughness: 0.22, metalness: 0.92, envMapIntensity: 1.3 }));
-    const head = regMat(new THREE.MeshStandardMaterial({ color: lin('#fff6e0'), emissive: lin('#fff1d0'), emissiveIntensity: 1.2, roughness: 0.2 }));
-    const tail = regMat(new THREE.MeshStandardMaterial({ color: lin('#3a0508'), emissive: lin('#ff1220'), emissiveIntensity: 0.9, roughness: 0.3 }));
+    const head = regMat(new THREE.MeshStandardMaterial({ color: lin('#fff6e0'), emissive: lin('#fff1d0'), emissiveIntensity: 1.2, ...GLASS_PBR }));
+    const tail = regMat(new THREE.MeshStandardMaterial({ color: lin('#3a0508'), emissive: lin('#ff1220'), emissiveIntensity: 0.9, ...GLASS_PBR }));
 
     const heads = [], tails = [];
     // Materials are chosen by the mesh name first (lights, glass, wheels, body panels), then by material name.
@@ -2120,11 +2133,19 @@ const CarModels = {
       const n = (m && m.name) || '', mn = (mesh && mesh.name) || '';
       if (/Headlight/.test(mn) || /Headlight/.test(n)) { heads.push(head); return head; }
       if (/Taillight|Turnsignal|Brakelight/.test(mn) || /Brakelight|Taillight/.test(n)) { tails.push(tail); return tail; }
-      if (/Glass|Windshield|Window/.test(mn) || /^Glass/.test(n)) return glass;
+      if (/glass|windshield|windscreen|window/i.test(mn + " " + n)) return glass;
       if (/Rim|mesh_20|Brake|Disc|Wheel|mesh_19/.test(mn) || /^Rim/.test(n)) return rim;
       if (/^Paint 1/.test(n) || n === 'ToyCar') return paint1;
       if (/^Paint 2/.test(n)) return paint2;
       if (/^Body/.test(mn) && /Palette|Paint/.test(n)) return paint1;
+      // Keep authored PBR maps. Convert unlit GLTF surfaces without mutating the template.
+      if (m && m.isMeshBasicMaterial) {
+        return regMat(new THREE.MeshStandardMaterial({
+          color: m.color, map: m.map, vertexColors: m.vertexColors, side: m.side,
+          transparent: m.transparent, opacity: m.opacity, alphaTest: m.alphaTest,
+          alphaMap: m.alphaMap, depthWrite: m.depthWrite, roughness: 0.65, metalness: 0
+        }));
+      }
       return m;
     };
     model.traverse(function (o) {
@@ -2703,10 +2724,10 @@ function coastalBuildingGeo() {
 }
 
 function marketFrontGeo() {
-  const B = THREE.BoxGeometry, parts = [], glow = [];
-  const panel = function (w,h,d,x,y,z,c,light) {
+  const B = THREE.BoxGeometry, parts = [], glow = [], glass = [];
+  const panel = function (w,h,d,x,y,z,c,light,isGlass) {
     const g = new B(w,h,d);
-    for(let i=0;i<g.attributes.position.count;i++) glow.push(light || 0);
+    for(let i=0;i<g.attributes.position.count;i++) { glow.push(light || 0); glass.push(isGlass ? 1 : 0); }
     parts.push(cg(g,c,mat4(x,y,z,1,1,1)));
   };
   panel(.94,.86,.90,0,.49,0,'#223847');
@@ -2714,10 +2735,10 @@ function marketFrontGeo() {
   panel(1,.11,1,0,.945,0,'#eef4f3');
   for (const side of [-1,1]) {
     // Wide modern glass bays, bright interior panels and fine steel rails.
-    panel(.965,.72,.018,0,.443,side*.475,'#456b82');
+    panel(.965,.72,.018,0,.443,side*.475,'#456b82',0,true);
     for (let i=0;i<5;i++) {
       const x = (i-2)*.188;
-      panel(.174,.681,.008,x,.443,side*.487,i===2?'#80bfd1':'#a9d9da',.30);
+      panel(.174,.681,.008,x,.443,side*.487,i===2?'#80bfd1':'#a9d9da',.30,true);
       panel(.164,.13,.006,x,.280,side*.493,i%2?'#f6d399':'#c6eaf0',.83);
       panel(.008,.70,.017,x+.092,.444,side*.482,'#233c4b');
     }
@@ -2726,6 +2747,7 @@ function marketFrontGeo() {
     panel(.98,.014,.021,0,.693,side*.488,'#f3faf4',1);
   }
   const g = mergeC(parts);
+  g.setAttribute('marketGlass',new THREE.Float32BufferAttribute(glass,1));
   g.setAttribute('marketGlow',new THREE.Float32BufferAttribute(glow,1));
   return g;
 }
@@ -2785,7 +2807,7 @@ function makeKits(map) {
 // Horizontal structural bands and thin curtain-wall mullions, not masonry with punched windows.
 // Both daylight sheen and lit interiors are part of this one opaque material; no glass passes/lights.
 function coastalFacade(mat) {
-  mat.roughness = 0.5; mat.metalness = 0.07;
+  mat.roughness = 0.66; mat.metalness = 0.07;
   mat.extensions = { derivatives: true };
   mat.onBeforeCompile = function (sh) {
     sh.uniforms.uNight = NIGHT;
@@ -2840,10 +2862,28 @@ function coastalFacade(mat) {
           cfLit = (cfRoom*.62+.23+.43*cfLobby)*cfGlazedFace*(.75+.25*cfUV.y);
         } else if (vCFstyle.y > 1.5) diffuseColor.rgb = cfTrim * .37;
         else diffuseColor.rgb = cfTrim * (cfFace.y > .5 ? .69 : .97);`)
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = mix(.66,.23,cfGlazedFace);')
-      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n metalnessFactor = mix(.07,.31,cfGlazedFace);')
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance += mix(vec3(.84,.55,.31),vec3(.42,.67,.80),step(.57,vCFstyle.x)) * cfLit * uNight * .49;');
+    glazeWindows(sh, 'cfGlazedFace');
   };
+}
+
+// Preserve instanced colours (including broken lamps) in the emissive channel.
+function fixtureMat(neon) {
+  const mat = new THREE.MeshStandardMaterial({ ...GLASS_PBR, toneMapped: !neon });
+  mat.onBeforeCompile = function (sh) {
+    sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>',
+      '#include <emissivemap_fragment>\n totalEmissiveRadiance += diffuseColor.rgb; diffuseColor.rgb *= .08;');
+  };
+  return mat;
+}
+
+// Window masks keep glass and surrounding walls in one draw call.
+function glazeWindows(sh, mask) {
+  sh.fragmentShader = sh.fragmentShader
+    .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+      roughnessFactor = mix(roughnessFactor, ${GLASS_PBR.roughness.toFixed(2)}, ${mask});`)
+    .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
+      metalnessFactor = mix(metalnessFactor, ${GLASS_PBR.metalness.toFixed(2)}, ${mask});`);
 }
 
 function propMat(kind) {
@@ -2853,10 +2893,11 @@ function propMat(kind) {
     m.roughness = .50;
     m.onBeforeCompile = function(sh) {
       sh.uniforms.uNight = NIGHT;
-      sh.vertexShader = sh.vertexShader.replace('#include <common>','#include <common>\nattribute float marketGlow; varying float vMarketGlow;')
-        .replace('#include <begin_vertex>','#include <begin_vertex>\n vMarketGlow = marketGlow;');
-      sh.fragmentShader = sh.fragmentShader.replace('#include <common>','#include <common>\n varying float vMarketGlow; uniform float uNight;')
+      sh.vertexShader = sh.vertexShader.replace('#include <common>','#include <common>\nattribute float marketGlass; attribute float marketGlow; varying float vMarketGlass; varying float vMarketGlow;')
+        .replace('#include <begin_vertex>','#include <begin_vertex>\n vMarketGlass = marketGlass; vMarketGlow = marketGlow;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>','#include <common>\n varying float vMarketGlass; varying float vMarketGlow; uniform float uNight;')
         .replace('#include <emissivemap_fragment>','#include <emissivemap_fragment>\n totalEmissiveRadiance += diffuseColor.rgb * vMarketGlow * uNight * .78;');
+      glazeWindows(sh, 'vMarketGlass');
     };
   }
   if (kind === 'building') {
@@ -2868,6 +2909,7 @@ function propMat(kind) {
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vBP; varying vec3 vBN; varying float vSeed; uniform float uNight; float bh(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }')
         .replace('#include <color_fragment>', '#include <color_fragment>\n float bwin = 0.0; float blit = 0.0; vec3 ban = abs(vBN);\n if (ban.y < 0.5) { float u = ban.x > ban.z ? vBP.z : vBP.x; vec2 g = vec2(u/3.4, vBP.y/3.8); vec2 id = floor(g); vec2 f = fract(g); bwin = step(0.2,f.x)*step(f.x,0.8)*step(0.24,f.y)*step(f.y,0.76)*step(3.0, vBP.y); blit = step(0.5, bh(id + vSeed)) * bwin; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.15,0.21,0.29) * (0.9 + 0.2*bh(vec2(floor(vBP.y/3.8), vSeed))), bwin * 0.8); }\n diffuseColor.rgb *= mix(0.62, 1.0, smoothstep(0.0, 6.0, vBP.y)) * (0.93 + 0.14 * bh(vec2(floor(vBP.y / 3.8), vSeed + 7.0)));')
         .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance += vec3(1.0,0.7,0.38) * blit * uNight * 1.15;');
+      glazeWindows(sh, 'bwin');
     };
   }
   return m;
@@ -2875,7 +2917,7 @@ function propMat(kind) {
 
 /* ---------- water ---------- */
 function makeWater(map, y) {
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(14000, 14000), new THREE.MeshStandardMaterial({ color: lin(map.theme === 'sakura' ? '#2f7f9a' : '#1d4a6a'), roughness: 0.14, metalness: 0.25, transparent: true, opacity: 0.88 }));
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(14000, 14000), new THREE.MeshStandardMaterial({ color: lin(map.theme === 'sakura' ? '#2f7f9a' : '#1d4a6a'), roughness: 0.14, metalness: 0, transparent: true, opacity: 0.88 }));
   m.rotation.x = -Math.PI / 2; m.position.y = y; m.frustumCulled = false; m.renderOrder = 1; return m;
 }
 
@@ -3213,7 +3255,7 @@ function buildWorld(mapIdx, quality) {
     const grp = new THREE.Group(); grp.userData.cx = (ch.cx + 0.5) * CH; grp.userData.cz = (ch.cz + 0.5) * CH;
     Object.keys(ch.kinds).forEach(function (kind) {
       const list = ch.kinds[kind], geoKey = kind === 'building' ? 'box' : kind, g = kits[geoKey] || kits.box;
-      const mat = kind === 'neon' ? (W.neonMat || (W.neonMat = new THREE.MeshBasicMaterial({color:0xffffff,toneMapped:false}))) : kind === 'lampHead' ? (W.lampMat || (W.lampMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.85, 0.5), vertexColors: false, fog: true }))) : matFor(kind === 'building' || kind === 'coastalBuilding' || kind === 'marketFront' ? kind : 'std');
+      const mat = kind === 'neon' ? (W.neonMat || (W.neonMat = fixtureMat(true))) : kind === 'lampHead' ? (W.lampMat || (W.lampMat = fixtureMat(false))) : matFor(kind === 'building' || kind === 'coastalBuilding' || kind === 'marketFront' ? kind : 'std');
       const im = new THREE.InstancedMesh(g, mat, list.length); im.frustumCulled = false;
       list.forEach(function (it, i) {
         im.setMatrixAt(i, it.m); im.setColorAt(i, it.c);
@@ -3645,14 +3687,14 @@ function buildShowroom(renderer) {
     const rg = g.createRadialGradient(w / 2, h * 0.78, 4, w / 2, h * 0.78, w * 0.4); rg.addColorStop(0, 'rgba(255,176,32,0.20)'); rg.addColorStop(1, 'rgba(255,176,32,0)'); g.fillStyle = rg; g.fillRect(0, 0, w, h);
   });
   bgTex.wrapS = bgTex.wrapT = THREE.ClampToEdgeWrapping;
-  const wall = new THREE.Mesh(new THREE.CylinderGeometry(34, 34, 26, 40, 1, true), new THREE.MeshBasicMaterial({ map: bgTex, side: THREE.BackSide })); wall.position.y = 12; root.add(wall);
+  const wall = new THREE.Mesh(new THREE.CylinderGeometry(34, 34, 26, 40, 1, true), new THREE.MeshStandardMaterial({ roughness: 0.88, metalness: 0, map: bgTex, side: THREE.BackSide })); wall.position.y = 12; root.add(wall);
   const floorTex = canvasTex(256, 256, function (g, w, h) { const gr = g.createRadialGradient(w / 2, h / 2, 4, w / 2, h / 2, w / 2); gr.addColorStop(0, '#222a3d'); gr.addColorStop(0.6, '#10141f'); gr.addColorStop(1, '#090b11'); g.fillStyle = gr; g.fillRect(0, 0, w, h); });
   floorTex.wrapS = floorTex.wrapT = THREE.ClampToEdgeWrapping;
   const floor = new THREE.Mesh(new THREE.CircleGeometry(34, 48), new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.62, metalness: 0.12, envMapIntensity: 0.35 })); floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; root.add(floor);
   const tt = new THREE.Group();
   const base = new THREE.Mesh(new THREE.CylinderGeometry(4.1, 4.3, 0.18, 56), new THREE.MeshStandardMaterial({ color: lin('#232a3b'), roughness: 0.4, metalness: 0.5 })); base.position.y = 0.09; base.receiveShadow = true; tt.add(base);
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(4.15, 0.04, 8, 72), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.95, 0.6, 0.12) })); ring.rotation.x = Math.PI / 2; ring.position.y = 0.19; tt.add(ring); root.add(tt);
-  const strip = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 1.5, 1.9) });
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(4.15, 0.04, 8, 72), new THREE.MeshStandardMaterial({ color: 0x241609, roughness: 0.24, metalness: 0, emissive: new THREE.Color(0.95, 0.6, 0.12) })); ring.rotation.x = Math.PI / 2; ring.position.y = 0.19; tt.add(ring); root.add(tt);
+  const strip = new THREE.MeshStandardMaterial({ color: 0x16171b, roughness: 0.24, metalness: 0, emissive: new THREE.Color(1.4, 1.5, 1.9) });
   for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2, s = box(0.25, 0.1, 9, strip, Math.cos(a) * 11, 14, Math.sin(a) * 11); s.rotation.y = -a; root.add(s); }
   const key = new THREE.SpotLight(0xffffff, 1.7, 70, 0.6, 0.6, 1); key.position.set(8, 14, 9); key.target.position.set(0, 0.6, 0); key.castShadow = true; key.shadow.mapSize.set(1024, 1024); key.shadow.bias = -0.0003;
   const rim = new THREE.SpotLight(lin('#ffb020'), 0.9, 70, 0.7, 0.6, 1); rim.position.set(-9, 6, -9); rim.target.position.set(0, 0.8, 0);
@@ -3709,7 +3751,7 @@ const Garage = {
   setPaintLive: function () {
     if (!this.car || !this.mods) return;
     const hex = this.mods.customPaint || PAINTS[this.mods.paint][1], f = FINISHES[this.mods.finish], m = this.car.userData.api.bodyMat;
-    m.color.copy(lin(hex)); m.metalness = f.metal; m.roughness = f.rough; m.clearcoat = f.clear;
+    m.color.copy(lin(hex)); m.metalness = f.metal; m.roughness = PAINT_ROUGHNESS; m.clearcoat = f.clear;
   },
   update: function (dt) {
     const o = this.o, cam = this.camera; this.idle += dt;
@@ -5413,7 +5455,7 @@ Object.assign(Game, {
       const car = pool[Math.floor(Math.random() * pool.length)], mods = defaultMods(); mods.paint = 0; mods.tint = 2;
       const mesh = buildCarMesh(car, profileFor(car.id, mods), { noDriver: true, low: true, noShadow: true });
       const roof = (mesh.userData.api && mesh.userData.api.dims.roof) || 1.5, dims = mesh.userData.api.dims;
-      const bar = new THREE.Group(), red = new THREE.MeshBasicMaterial({ color: 0xff3030 }), blue = new THREE.MeshBasicMaterial({ color: 0x3080ff });
+      const bar = new THREE.Group(), red = new THREE.MeshStandardMaterial({ ...GLASS_PBR, color: 0x300000, emissive: 0xff3030 }), blue = new THREE.MeshStandardMaterial({ ...GLASS_PBR, color: 0x001030, emissive: 0x3080ff });
       const bl = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.16, 0.22), red), br = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.16, 0.22), blue);
       bl.position.set(-0.28, 0, 0); br.position.set(0.28, 0, 0); bar.add(bl, br); bar.position.set(0, roof + 0.12, 0); mesh.add(bar);
       const c = { mesh: mesh, bl: bl, br: br, x: pt.x, z: pt.z, h: Math.atan2(p.x - pt.x, p.z - pt.z), y: 0, vx: 0, vz: 0, vf: 0, speed: 0, halfL: dims.L / 2, halfW: 0.95, mass: 1.2, flash: 0 };
@@ -5766,8 +5808,9 @@ const Cockpit = (() => {
  });
  function build(name){
   const data=presets[name],root=new THREE.Group();
-  const dark=new THREE.MeshBasicMaterial({color:data.dash}),soft=new THREE.MeshBasicMaterial({color:data.wheel});
-  const seam=new THREE.MeshBasicMaterial({color:0x4e545a}),trim=new THREE.MeshBasicMaterial({color:data.accent});
+  const surface=(color,roughness,metalness)=>new THREE.MeshStandardMaterial({color,roughness,metalness});
+  const dark=surface(data.dash,.78,0),soft=surface(data.wheel,.86,0);
+  const seam=surface(0x4e545a,.6,0),trim=surface(data.accent,.32,.7);
   const add=(parent,geo,mat,x,y,z)=>{const m=new THREE.Mesh(geo,mat);m.position.set(x,y,z);parent.add(m);return m;};
   const box=(parent,mat,x,y,z,w,h,d)=>add(parent,new THREE.BoxGeometry(w,h,d),mat,x,y,z);
   box(root,dark,.11,-.60,-.98,2.60,.55,.64);
@@ -5780,7 +5823,7 @@ const Cockpit = (() => {
   const dash=box(root,soft,data.offset,-.175,-.80,.42,.22,.085);
   const c=document.createElement('canvas'); c.width=512;c.height=252;const g=c.getContext('2d');
   const tex=new THREE.CanvasTexture(c);tex.encoding=THREE.sRGBEncoding;
-  const display=new THREE.MeshBasicMaterial({map:tex,toneMapped:false});
+  const display=new THREE.MeshStandardMaterial({color:0,emissive:0xffffff,emissiveMap:tex,roughness:.04,metalness:0,envMapIntensity:.08,toneMapped:false});
   add(root,new THREE.PlaneGeometry(.38,.184),display,dash.position.x,dash.position.y,dash.position.z+.046);
   const wheel=new THREE.Group();wheel.position.set(data.offset,-.355,-.57);root.add(wheel);
   add(wheel,new THREE.TorusGeometry(.155,.019,13,42),soft,0,0,0);
