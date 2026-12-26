@@ -1810,6 +1810,72 @@ function arrivalDetails(bag,sh,fn,edition){
   panel('chrome',0,yr-.18,zr-.13,.30,.075,.018);
 }
 
+// One transparent draw per vehicle: broad chassis occlusion plus denser
+// tyre patches. Keep it on the ground rig, independent of body roll and spin.
+function addContactShadow(group, api, contacts, tyreWidth) {
+  const pos = [], uv = [], patch = [], indices = [];
+  function quad(x, z, halfX, halfZ, kind) {
+    const base = pos.length / 3;
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      pos.push(x + sx * halfX, .025, z + sz * halfZ);
+      uv.push(sx, sz);
+      patch.push(kind, x, z);
+    }
+    indices.push(base, base+1, base+2, base+2, base+1, base+3);
+  }
+  const d = api.dims;
+  quad(0, 0, d.W * .78, d.L * .61, 0);
+  for (const p of contacts) quad(p.x, p.z, tyreWidth * 1.25, d.wheelR * 1.35, p.front ? 2 : 1);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute('contactPatch', new THREE.Float32BufferAttribute(patch, 3));
+  geo.setIndex(indices);
+  const mat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, toneMapped: false,
+    polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
+    uniforms: { steer: { value: 0 } },
+    vertexShader: `
+      uniform float steer;
+      attribute vec3 contactPatch;
+      varying vec2 vPoint;
+      varying float vTyre;
+      varying float vFade;
+      void main() {
+        vec3 p = position;
+        if (contactPatch.x > 1.5) {
+          float c = cos(steer), s = sin(steer);
+          p.xz = contactPatch.yz + mat2(c,-s,s,c) * (p.xz-contactPatch.yz);
+        }
+        vPoint = uv;
+        vTyre = step(.5,contactPatch.x);
+        vec4 mv = modelViewMatrix * vec4(p,1.);
+        vFade = 1. - smoothstep(65.,125.,length(mv.xyz));
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying vec2 vPoint;
+      varying float vTyre;
+      varying float vFade;
+      void main() {
+        vec2 q = vPoint*vPoint;
+        float body = .53 * (1. - smoothstep(.025,1.,sqrt(dot(q,q))));
+        float tyre = .82 * (1. - smoothstep(.015,.94,dot(q,vec2(1.))));
+        gl_FragColor = vec4(0.,0.,0.,mix(body,tyre,vTyre)*vFade);
+      }`
+  });
+  const shadow = new THREE.Mesh(geo, mat);
+  shadow.name = 'contact-shadow';
+  shadow.renderOrder = -2; // darken the surface before additive underglow
+  group.add(shadow);
+  api.contactShadow = shadow;
+  const up = new THREE.Vector3(0,1,0), local = new THREE.Vector3(), inverse = new THREE.Quaternion();
+  api.alignShadow = function (nx, ny, nz) {
+    local.set(nx,ny,nz).normalize().applyQuaternion(inverse.copy(group.quaternion).invert());
+    shadow.quaternion.setFromUnitVectors(up, local);
+  };
+}
+
 /* ------------------------- public: build a car ------------------------- */
 function buildCarMesh(car, prof, opts) {
   opts = opts || {};
@@ -1854,7 +1920,8 @@ function buildCarMesh(car, prof, opts) {
   }
 
   // wheels
-  const wBag = buildWheelParts(prof.wheelStyle || 0, sh.R, car.edition==='outrider'?.335:car.edition==='tidal'?.302:sunsetBody(sh)&&car.edition!=='corsaire'?.215:.26, low, null, car.edition==='outrider');
+  const tyreWidth = car.edition==='outrider'?.335:car.edition==='tidal'?.302:sunsetBody(sh)&&car.edition!=='corsaire'?.215:.26;
+  const wBag = buildWheelParts(prof.wheelStyle || 0, sh.R, tyreWidth, low, null, car.edition==='outrider');
   const wMeshes = [['rubber', M.rubber], ['rim', M.rim], ['dark', M.dark], ['chrome', M.chrome], ['disc', M.disc], ['caliper', M.caliper]].map(function (p) { return wBag.mesh(p[0], p[1], p[0] === 'rubber'); }).filter(Boolean);
   const wheels = [];
   const wx = function (z) { return fn.hwAt(z) * 0.98 - (modernBody(sh) ? .188 : sunsetBody(sh) ? .139 : .12); };
@@ -1885,10 +1952,13 @@ function buildCarMesh(car, prof, opts) {
     dims: { L: sh.L, W: sh.W, roof: sh.gh.roof, wheelR: sh.R, belt: sh.gh.belt, wb: sh.wb },
     setBrake: function (on) { M.tail.emissiveIntensity = on ? 3.6 : api.tailBase; },
     setNight: function (n) { api.tailBase = 0.9 + n * 0.9; M.head.emissiveIntensity = 0.9 + n * 3.4; },
-    setSteer: function (a) { wheels.forEach(function (w) { if (w.front) w.pivot.rotation.y = a; }); },
+    setSteer: function (a) { api.contactShadow.material.uniforms.steer.value = a; wheels.forEach(function (w) { if (w.front) w.pivot.rotation.y = a; }); },
     roll: function (d) { wheels.forEach(function (w) { w.spin.rotation.x += d * w.dir; }); },
     tailBase: 0.9
   };
+  addContactShadow(group, api, wheels.map(w => ({
+    x: w.pivot.position.x, z: w.pivot.position.z, front: w.front
+  })), tyreWidth);
   group.userData.api = api;
   return group;
 }
@@ -2073,7 +2143,43 @@ const CarModels = {
     const len = size.z;
     const s = (len >= 3.2 && len <= 6.5) ? 1 : 4.4 / len; // real metres kept; odd units rescaled to a 4.4 m car
     const c = box.getCenter(new THREE.Vector3());
-    this.models[key] = { root: root, s: s, cx: c.x, cz: c.z, minY: box.min.y, L: len * s, W: size.x * s, H: size.y * s };
+    // Imported wheels can be merged into the body. Measure the bottom band
+    // once per template. Separate axles also cover multi-axle trucks.
+    const contacts = this.tyreContacts(root, box, c, s);
+    this.models[key] = { contacts, root: root, s: s, cx: c.x, cz: c.z, minY: box.min.y, L: len * s, W: size.x * s, H: size.y * s };
+  },
+
+  tyreContacts: function (root, box, center, scale) {
+    const extent = box.getSize(new THREE.Vector3()), v = new THREE.Vector3();
+    const sides = [[], []];
+    root.traverse(function (o) {
+      if (!o.isMesh || !o.geometry.attributes.position) return;
+      const pos = o.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+        if ((v.y - box.min.y) * scale > .055) continue;
+        v.sub(center);
+        if (Math.abs(v.x) >= extent.x * .2) sides[v.x > 0 ? 1 : 0].push(v.clone().multiplyScalar(scale));
+      }
+    });
+    const contacts = [];
+    for (const side of sides) {
+      side.sort((a,b) => a.z - b.z);
+      const bands = [];
+      let last = -Infinity;
+      for (const point of side) {
+        if (point.z - last > .44) bands.push(new THREE.Box3());
+        bands[bands.length-1].expandByPoint(point);
+        last = point.z;
+      }
+      // Incomplete or flat underbody geometry: use a dimension-based footprint.
+      if (bands.length < 2 || bands.length > 4) return null;
+      for (const band of bands) {
+        band.getCenter(v);
+        contacts.push({ x: v.x, z: v.z });
+      }
+    }
+    return contacts;
   },
 
   load: function () {
@@ -2170,6 +2276,8 @@ const CarModels = {
       setNight: function (n) { api.tailBase = 0.9 + n * 0.9; heads.forEach(function (m) { m.emissiveIntensity = 0.9 + n * 3.4; }); }
     };
 
+    const contacts = T.contacts || [-1,1].flatMap(x => [-1,1].map(z => ({ x:x*T.W*.4, z:z*T.L*.3 })));
+    addContactShadow(group, api, contacts, .26);
     group.userData.api = api;
     return group;
   }
@@ -3961,7 +4069,7 @@ const Garage = {
     if (this.car) { root.remove(this.car); disposeTree(this.car); }
     if (this.driver) { root.remove(this.driver); disposeTree(this.driver); }
     this.car = buildCarMesh(CARS[this.carId], profileFor(this.carId, this.mods), {});
-    this.car.position.y = 0.18; root.add(this.car); this.car.traverse(function (o) { if (o.isMesh) o.castShadow = true; });
+    this.car.position.y = 0.18; root.add(this.car); this.car.traverse(function (o) { if (o.isMesh && o.name !== 'contact-shadow') o.castShadow = true; });
     const fig = buildDriver(SAVE.driver, { seated: false }); fig.position.set(-3.4, 0.18, 1.0); fig.rotation.y = 0.9; fig.traverse(function (o) { if (o.isMesh) o.castShadow = true; });
     this.driver = fig; root.add(fig);
   },
@@ -4183,6 +4291,7 @@ class Vehicle {
     m.rotation.order = 'YXZ'; m.rotation.set(tr.rx, h, tr.rz); m.position.set(x, this.y, z);
     const api = this.api;
     if (api) {
+      if (api.alignShadow) api.alignShadow(this.nx, this.ny, this.nz);
       api.roll(this.vf * dt / (api.dims.wheelR || 0.33)); api.setSteer(this.steer); api.setBrake(this.braking);
       const weighted = this.chassis.active;
       const pitch = weighted ? this.chassis.pitch : clamp(-this.accelNow * 0.0022, -0.045, 0.045);
@@ -5000,7 +5109,7 @@ const Game = {
     if (this.player && this.player.mesh) { this.W.scene.remove(this.player.mesh); disposeTree(this.player.mesh); }
     const id = SAVE.current, v = new Vehicle(id, SAVE.owned[id], 'player'), mesh = buildCarMesh(v.car, profileFor(id), {});
     v.mesh = mesh; v.api = mesh.userData.api; v.halfL = v.api.dims.L / 2; v.halfW = Math.min(1.0, v.api.dims.W / 2);
-    mesh.traverse(function (o) { if (o.isMesh) o.castShadow = true; });
+    mesh.traverse(function (o) { if (o.isMesh && o.name !== 'contact-shadow') o.castShadow = true; });
     const sp = new THREE.SpotLight(0xfff0d8, 0, 110, 0.5, 0.7, 1.2); sp.position.set(0, 0.8, 1.8); sp.target.position.set(0, -0.3, 22); mesh.add(sp); mesh.add(sp.target); v.headL = sp; this.headL = sp;
     this.W.scene.add(mesh);
     if (this.player) { v.x = this.player.x; v.z = this.player.z; v.h = this.player.h; }
@@ -5138,7 +5247,7 @@ const Game = {
       if (i === myIdx) { place(v, k++); continue; }
       const car = cars[i < myIdx ? i : i - 1], mods = defaultMods(); mods.paint = Math.floor(Math.random() * PAINTS.length); mods.wheelStyle = Math.floor(Math.random() * WHEEL_STYLES.length);
       const rv = new Vehicle(car.id, mods, 'ai'), mesh = buildCarMesh(car, profileFor(car.id, mods), { noDriver: true });
-      rv.mesh = mesh; rv.api = mesh.userData.api; rv.halfL = rv.api.dims.L / 2; rv.halfW = Math.min(1.0, rv.api.dims.W / 2); mesh.traverse(function (o) { if (o.isMesh) o.castShadow = true; });
+      rv.mesh = mesh; rv.api = mesh.userData.api; rv.halfL = rv.api.dims.L / 2; rv.halfW = Math.min(1.0, rv.api.dims.W / 2); mesh.traverse(function (o) { if (o.isMesh && o.name !== 'contact-shadow') o.castShadow = true; });
       rv.name = RIVAL_NAMES[(nameBase + i) % RIVAL_NAMES.length]; rv.skill = clamp(0.8 + def.diff * 0.17 + (Math.random() - 0.5) * 0.05, 0.78, 0.99);
       W.scene.add(mesh); place(rv, k++); E.rivals.push(rv); this.rivals.push(rv);
     }
@@ -5444,7 +5553,7 @@ const Game = {
   },
   render: function (dt) {
     const W = this.W, active = this.cockpitSync(dt), hidden = [];
-    if(active) this.player.mesh.traverse(o => { if(o.isMesh && o.visible){hidden.push(o);o.visible=false;} });
+    if(active) this.player.mesh.traverse(o => { if(o.isMesh && o.visible && o.name !== 'contact-shadow'){hidden.push(o);o.visible=false;} });
     try { glRender(W.scene, GL.camera, W.exposure); }
     finally { for (const mesh of hidden) mesh.visible = true; }
   },
@@ -5595,7 +5704,7 @@ Object.assign(Game, {
   makeCarVehicle: function (id, mods) {
     const v = new Vehicle(id, mods, 'player'), mesh = buildCarMesh(v.car, profileFor(id, mods), {});
     v.mesh = mesh; v.api = mesh.userData.api; v.halfL = v.api.dims.L / 2; v.halfW = Math.min(1.0, v.api.dims.W / 2);
-    mesh.traverse(function (o) { if (o.isMesh) o.castShadow = true; });
+    mesh.traverse(function (o) { if (o.isMesh && o.name !== 'contact-shadow') o.castShadow = true; });
     const sp = new THREE.SpotLight(0xfff0d8, 0, 110, 0.5, 0.7, 1.2); sp.position.set(0, 0.8, 1.8); sp.target.position.set(0, -0.3, 22); mesh.add(sp); mesh.add(sp.target); v.headL = sp;
     this.W.scene.add(mesh); v.api.setNight(this.W.night);
     return v;
@@ -5694,6 +5803,7 @@ Object.assign(Game, {
     c.vx = Math.sin(c.h) * c.speed; c.vz = Math.cos(c.h) * c.speed; c.vf = c.speed;
     const g = this.W.ground(c.x, c.z, {}); c.y = g.y;
     c.mesh.rotation.order = 'YXZ'; c.mesh.rotation.set(0, c.h, 0); c.mesh.position.set(c.x, c.y, c.z);
+    c.mesh.userData.api.alignShadow(g.nx, g.ny, g.nz);
     c.flash += dt; const f = Math.floor(c.flash * 4) % 2 === 0;
     c.bl.visible = f; c.br.visible = !f;
   },

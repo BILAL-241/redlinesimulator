@@ -787,6 +787,72 @@ function arrivalDetails(bag,sh,fn,edition){
   panel('chrome',0,yr-.18,zr-.13,.30,.075,.018);
 }
 
+// One transparent draw per vehicle: broad chassis occlusion plus denser
+// tyre patches. Keep it on the ground rig, independent of body roll and spin.
+function addContactShadow(group, api, contacts, tyreWidth) {
+  const pos = [], uv = [], patch = [], indices = [];
+  function quad(x, z, halfX, halfZ, kind) {
+    const base = pos.length / 3;
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      pos.push(x + sx * halfX, .025, z + sz * halfZ);
+      uv.push(sx, sz);
+      patch.push(kind, x, z);
+    }
+    indices.push(base, base+1, base+2, base+2, base+1, base+3);
+  }
+  const d = api.dims;
+  quad(0, 0, d.W * .78, d.L * .61, 0);
+  for (const p of contacts) quad(p.x, p.z, tyreWidth * 1.25, d.wheelR * 1.35, p.front ? 2 : 1);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute('contactPatch', new THREE.Float32BufferAttribute(patch, 3));
+  geo.setIndex(indices);
+  const mat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, toneMapped: false,
+    polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
+    uniforms: { steer: { value: 0 } },
+    vertexShader: `
+      uniform float steer;
+      attribute vec3 contactPatch;
+      varying vec2 vPoint;
+      varying float vTyre;
+      varying float vFade;
+      void main() {
+        vec3 p = position;
+        if (contactPatch.x > 1.5) {
+          float c = cos(steer), s = sin(steer);
+          p.xz = contactPatch.yz + mat2(c,-s,s,c) * (p.xz-contactPatch.yz);
+        }
+        vPoint = uv;
+        vTyre = step(.5,contactPatch.x);
+        vec4 mv = modelViewMatrix * vec4(p,1.);
+        vFade = 1. - smoothstep(65.,125.,length(mv.xyz));
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying vec2 vPoint;
+      varying float vTyre;
+      varying float vFade;
+      void main() {
+        vec2 q = vPoint*vPoint;
+        float body = .53 * (1. - smoothstep(.025,1.,sqrt(dot(q,q))));
+        float tyre = .82 * (1. - smoothstep(.015,.94,dot(q,vec2(1.))));
+        gl_FragColor = vec4(0.,0.,0.,mix(body,tyre,vTyre)*vFade);
+      }`
+  });
+  const shadow = new THREE.Mesh(geo, mat);
+  shadow.name = 'contact-shadow';
+  shadow.renderOrder = -2; // darken the surface before additive underglow
+  group.add(shadow);
+  api.contactShadow = shadow;
+  const up = new THREE.Vector3(0,1,0), local = new THREE.Vector3(), inverse = new THREE.Quaternion();
+  api.alignShadow = function (nx, ny, nz) {
+    local.set(nx,ny,nz).normalize().applyQuaternion(inverse.copy(group.quaternion).invert());
+    shadow.quaternion.setFromUnitVectors(up, local);
+  };
+}
+
 /* ------------------------- public: build a car ------------------------- */
 function buildCarMesh(car, prof, opts) {
   opts = opts || {};
@@ -831,7 +897,8 @@ function buildCarMesh(car, prof, opts) {
   }
 
   // wheels
-  const wBag = buildWheelParts(prof.wheelStyle || 0, sh.R, car.edition==='outrider'?.335:car.edition==='tidal'?.302:sunsetBody(sh)&&car.edition!=='corsaire'?.215:.26, low, null, car.edition==='outrider');
+  const tyreWidth = car.edition==='outrider'?.335:car.edition==='tidal'?.302:sunsetBody(sh)&&car.edition!=='corsaire'?.215:.26;
+  const wBag = buildWheelParts(prof.wheelStyle || 0, sh.R, tyreWidth, low, null, car.edition==='outrider');
   const wMeshes = [['rubber', M.rubber], ['rim', M.rim], ['dark', M.dark], ['chrome', M.chrome], ['disc', M.disc], ['caliper', M.caliper]].map(function (p) { return wBag.mesh(p[0], p[1], p[0] === 'rubber'); }).filter(Boolean);
   const wheels = [];
   const wx = function (z) { return fn.hwAt(z) * 0.98 - (modernBody(sh) ? .188 : sunsetBody(sh) ? .139 : .12); };
@@ -862,10 +929,13 @@ function buildCarMesh(car, prof, opts) {
     dims: { L: sh.L, W: sh.W, roof: sh.gh.roof, wheelR: sh.R, belt: sh.gh.belt, wb: sh.wb },
     setBrake: function (on) { M.tail.emissiveIntensity = on ? 3.6 : api.tailBase; },
     setNight: function (n) { api.tailBase = 0.9 + n * 0.9; M.head.emissiveIntensity = 0.9 + n * 3.4; },
-    setSteer: function (a) { wheels.forEach(function (w) { if (w.front) w.pivot.rotation.y = a; }); },
+    setSteer: function (a) { api.contactShadow.material.uniforms.steer.value = a; wheels.forEach(function (w) { if (w.front) w.pivot.rotation.y = a; }); },
     roll: function (d) { wheels.forEach(function (w) { w.spin.rotation.x += d * w.dir; }); },
     tailBase: 0.9
   };
+  addContactShadow(group, api, wheels.map(w => ({
+    x: w.pivot.position.x, z: w.pivot.position.z, front: w.front
+  })), tyreWidth);
   group.userData.api = api;
   return group;
 }

@@ -133,7 +133,7 @@ const Game = {
     if (this.player && this.player.mesh) { this.W.scene.remove(this.player.mesh); disposeTree(this.player.mesh); }
     const id = SAVE.current, v = new Vehicle(id, SAVE.owned[id], 'player'), mesh = buildCarMesh(v.car, profileFor(id), {});
     v.mesh = mesh; v.api = mesh.userData.api; v.halfL = v.api.dims.L / 2; v.halfW = Math.min(1.0, v.api.dims.W / 2);
-    mesh.traverse(function (o) { if (o.isMesh) o.castShadow = true; });
+    mesh.traverse(function (o) { if (o.isMesh && o.name !== 'contact-shadow') o.castShadow = true; });
     const sp = new THREE.SpotLight(0xfff0d8, 0, 110, 0.5, 0.7, 1.2); sp.position.set(0, 0.8, 1.8); sp.target.position.set(0, -0.3, 22); mesh.add(sp); mesh.add(sp.target); v.headL = sp; this.headL = sp;
     this.W.scene.add(mesh);
     if (this.player) { v.x = this.player.x; v.z = this.player.z; v.h = this.player.h; }
@@ -271,7 +271,7 @@ const Game = {
       if (i === myIdx) { place(v, k++); continue; }
       const car = cars[i < myIdx ? i : i - 1], mods = defaultMods(); mods.paint = Math.floor(Math.random() * PAINTS.length); mods.wheelStyle = Math.floor(Math.random() * WHEEL_STYLES.length);
       const rv = new Vehicle(car.id, mods, 'ai'), mesh = buildCarMesh(car, profileFor(car.id, mods), { noDriver: true });
-      rv.mesh = mesh; rv.api = mesh.userData.api; rv.halfL = rv.api.dims.L / 2; rv.halfW = Math.min(1.0, rv.api.dims.W / 2); mesh.traverse(function (o) { if (o.isMesh) o.castShadow = true; });
+      rv.mesh = mesh; rv.api = mesh.userData.api; rv.halfL = rv.api.dims.L / 2; rv.halfW = Math.min(1.0, rv.api.dims.W / 2); mesh.traverse(function (o) { if (o.isMesh && o.name !== 'contact-shadow') o.castShadow = true; });
       rv.name = RIVAL_NAMES[(nameBase + i) % RIVAL_NAMES.length]; rv.skill = clamp(0.8 + def.diff * 0.17 + (Math.random() - 0.5) * 0.05, 0.78, 0.99);
       W.scene.add(mesh); place(rv, k++); E.rivals.push(rv); this.rivals.push(rv);
     }
@@ -577,7 +577,7 @@ const Game = {
   },
   render: function (dt) {
     const W = this.W, active = this.cockpitSync(dt), hidden = [];
-    if(active) this.player.mesh.traverse(o => { if(o.isMesh && o.visible){hidden.push(o);o.visible=false;} });
+    if(active) this.player.mesh.traverse(o => { if(o.isMesh && o.visible && o.name !== 'contact-shadow'){hidden.push(o);o.visible=false;} });
     try { glRender(W.scene, GL.camera, W.exposure); }
     finally { for (const mesh of hidden) mesh.visible = true; }
   },

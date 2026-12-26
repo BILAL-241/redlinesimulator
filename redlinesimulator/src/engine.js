@@ -387,7 +387,7 @@ const Garage = {
     if (this.car) { root.remove(this.car); disposeTree(this.car); }
     if (this.driver) { root.remove(this.driver); disposeTree(this.driver); }
     this.car = buildCarMesh(CARS[this.carId], profileFor(this.carId, this.mods), {});
-    this.car.position.y = 0.18; root.add(this.car); this.car.traverse(function (o) { if (o.isMesh) o.castShadow = true; });
+    this.car.position.y = 0.18; root.add(this.car); this.car.traverse(function (o) { if (o.isMesh && o.name !== 'contact-shadow') o.castShadow = true; });
     const fig = buildDriver(SAVE.driver, { seated: false }); fig.position.set(-3.4, 0.18, 1.0); fig.rotation.y = 0.9; fig.traverse(function (o) { if (o.isMesh) o.castShadow = true; });
     this.driver = fig; root.add(fig);
   },

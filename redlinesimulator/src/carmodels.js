@@ -44,7 +44,43 @@ const CarModels = {
     const len = size.z;
     const s = (len >= 3.2 && len <= 6.5) ? 1 : 4.4 / len; // real metres kept; odd units rescaled to a 4.4 m car
     const c = box.getCenter(new THREE.Vector3());
-    this.models[key] = { root: root, s: s, cx: c.x, cz: c.z, minY: box.min.y, L: len * s, W: size.x * s, H: size.y * s };
+    // Imported wheels can be merged into the body. Measure the bottom band
+    // once per template. Separate axles also cover multi-axle trucks.
+    const contacts = this.tyreContacts(root, box, c, s);
+    this.models[key] = { contacts, root: root, s: s, cx: c.x, cz: c.z, minY: box.min.y, L: len * s, W: size.x * s, H: size.y * s };
+  },
+
+  tyreContacts: function (root, box, center, scale) {
+    const extent = box.getSize(new THREE.Vector3()), v = new THREE.Vector3();
+    const sides = [[], []];
+    root.traverse(function (o) {
+      if (!o.isMesh || !o.geometry.attributes.position) return;
+      const pos = o.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+        if ((v.y - box.min.y) * scale > .055) continue;
+        v.sub(center);
+        if (Math.abs(v.x) >= extent.x * .2) sides[v.x > 0 ? 1 : 0].push(v.clone().multiplyScalar(scale));
+      }
+    });
+    const contacts = [];
+    for (const side of sides) {
+      side.sort((a,b) => a.z - b.z);
+      const bands = [];
+      let last = -Infinity;
+      for (const point of side) {
+        if (point.z - last > .44) bands.push(new THREE.Box3());
+        bands[bands.length-1].expandByPoint(point);
+        last = point.z;
+      }
+      // Incomplete or flat underbody geometry: use a dimension-based footprint.
+      if (bands.length < 2 || bands.length > 4) return null;
+      for (const band of bands) {
+        band.getCenter(v);
+        contacts.push({ x: v.x, z: v.z });
+      }
+    }
+    return contacts;
   },
 
   load: function () {
@@ -141,6 +177,8 @@ const CarModels = {
       setNight: function (n) { api.tailBase = 0.9 + n * 0.9; heads.forEach(function (m) { m.emissiveIntensity = 0.9 + n * 3.4; }); }
     };
 
+    const contacts = T.contacts || [-1,1].flatMap(x => [-1,1].map(z => ({ x:x*T.W*.4, z:z*T.L*.3 })));
+    addContactShadow(group, api, contacts, .26);
     group.userData.api = api;
     return group;
   }

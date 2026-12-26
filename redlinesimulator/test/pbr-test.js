@@ -16,10 +16,21 @@ vm.runInContext(`
     root.add(new THREE.Mesh(new THREE.BoxGeometry(), m));
   }
   CarModels.tpl[car.id] = { root, s: 1, cx: 0, minY: 0, cz: 0, W: 2, H: 1.5, L: 4 };
+  const truck = new THREE.Group();
+  for (const x of [-.8,.8]) for (const z of [-2,-1,2]) {
+    const tyre = new THREE.Mesh(new THREE.BoxGeometry(.24,.68,.32));
+    tyre.position.set(x,.34,z); truck.add(tyre);
+  }
+  CarModels.prepare('truckTest', truck);
+  const contacts = CarModels.models.truckTest.contacts;
+  assert.equal(contacts.length, 6);
+  assert(contacts.every(p => Math.abs(Math.abs(p.x)-.8)<.001 && [-2,-1,2].includes(Math.round(p.z))));
   FINISHES.forEach((finish, i) => {
     const mods = defaultMods(car.id); mods.finish = i;
     const mats = makeCarMats(mods);
     const imported = CarModels.make(car, mods);
+    assert.equal(imported.userData.api.contactShadow.geometry.index.count, 30);
+    assert(imported.clone(true).getObjectByName('contact-shadow').isMesh);
     const [base, secondary, windowMesh, trim] = imported.userData.api.body.children[0].children;
     Garage.mods = mods; Garage.car = imported;
     base.material.roughness = 1;

@@ -196,6 +196,7 @@ class Vehicle {
     m.rotation.order = 'YXZ'; m.rotation.set(tr.rx, h, tr.rz); m.position.set(x, this.y, z);
     const api = this.api;
     if (api) {
+      if (api.alignShadow) api.alignShadow(this.nx, this.ny, this.nz);
       api.roll(this.vf * dt / (api.dims.wheelR || 0.33)); api.setSteer(this.steer); api.setBrake(this.braking);
       const weighted = this.chassis.active;
       const pitch = weighted ? this.chassis.pitch : clamp(-this.accelNow * 0.0022, -0.045, 0.045);

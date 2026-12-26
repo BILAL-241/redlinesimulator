@@ -20,6 +20,24 @@ const r = JSON.parse(vm.runInContext(`
         const g = buildCarMesh(car, p, { low: k === 2 });
         let n = 0, tris = 0; g.traverse(function (o) { if (o.isMesh) { n++; tris += (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3; } });
         if (g.userData.api.glow) g.remove(g.userData.api.glow);
+        // Exclude the feathered ground decal from physical vehicle dimensions.
+        const api = g.userData.api, shadow = api.contactShadow;
+        if (!shadow || shadow.castShadow || shadow.material.depthWrite || shadow.geometry.index.count !== 30)
+          throw Error('invalid contact shadow');
+        const patch = shadow.geometry.attributes.contactPatch;
+        api.wheels.forEach((w,i) => {
+          const j = (i+1)*4;
+          if (Math.abs(patch.getY(j)-w.pivot.position.x) > 1e-5 || Math.abs(patch.getZ(j)-w.pivot.position.z) > 1e-5 ||
+              patch.getX(j) !== (w.front ? 2 : 1)) throw Error('tyre contact misaligned');
+        });
+        api.setSteer(.42);
+        if (shadow.material.uniforms.steer.value !== .42) throw Error('shadow steering');
+        g.rotation.set(.12,1.3,-.1,'YXZ');
+        const up = new THREE.Vector3(.1,1,-.3).normalize();
+        api.alignShadow(up.x,up.y,up.z);
+        if (new THREE.Vector3(0,1,0).applyQuaternion(shadow.quaternion).applyQuaternion(g.quaternion).distanceTo(up) > 1e-5)
+          throw Error('shadow slope');
+        g.rotation.set(0,0,0); g.remove(shadow);
         const bb = new THREE.Box3().setFromObject(g); const s = new THREE.Vector3(); bb.getSize(s);
         if (!(s.x > 1.5 && s.x < 2.9 && s.z > 3.3 && s.z < 6.2 && s.y > 0.9 && s.y < 2.3) || !isFinite(s.x + s.y + s.z)) out.bad.push(car.name + ' size ' + s.x.toFixed(2) + ',' + s.y.toFixed(2) + ',' + s.z.toFixed(2));
         // body normals should point outward: check the paint mesh
