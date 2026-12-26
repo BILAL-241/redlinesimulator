@@ -502,11 +502,16 @@ const Game = {
     // meshes
     if (onFoot) { w.mesh.visible = true; w.mesh.rotation.y = w.h; w.mesh.position.set(w.x, w.y, w.z); v.applyMesh(dt, v.x, v.z, v.h); }
     else v.applyMesh(dt, P.x, P.z, P.h);
-    this.parked.forEach(function (p) { if (p !== v) p.applyMesh(dt, p.x, p.z, p.h); });
-    this.chasers.forEach(function (c) { c.mesh.visible = true; });
+    this.parked.forEach(function (p) { if (p !== v) { p.api.setNight(W.night); p.applyMesh(dt, p.x, p.z, p.h); } });
+    this.chasers.forEach(function (c) {
+      c.mesh.visible = true;
+      const api = c.mesh.userData.api;
+      api.setNight(W.night); api.setBrake(false);
+    });
     Net.update(dt, P, v);
     this.rivals.forEach((r) => { const q = this.interp(r, alpha); r.applyMesh(dt, q.x, q.z, q.h); r.api.setNight(W.night); });
     this.recycleTraffic(dt);
+    W.spill.update(P,dt,W.quality,NIGHT.value,this,Net.remotes);
     // effects
     this.updatePeds(dt); this.updateCops(dt);
     this.effects(dt, v);

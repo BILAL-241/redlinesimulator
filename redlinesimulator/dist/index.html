@@ -2243,7 +2243,7 @@ const CarModels = {
     const pick = function (m, mesh) {
       const n = (m && m.name) || '', mn = (mesh && mesh.name) || '';
       if (/Headlight/.test(mn) || /Headlight/.test(n)) { heads.push(head); return head; }
-      if (/Taillight|Turnsignal|Brakelight/.test(mn) || /Brakelight|Taillight/.test(n)) { tails.push(tail); return tail; }
+      if (/(?:tail|brake|rear)[ _-]?(?:light|lamp)|turn[ _-]?signal/i.test(mn + " " + n)) { tails.push(tail); return tail; }
       if (/glass|windshield|windscreen|window/i.test(mn + " " + n)) return glass;
       if (/Rim|mesh_20|Brake|Disc|Wheel|mesh_19/.test(mn) || /^Rim/.test(n)) return rim;
       if (/^Paint 1/.test(n) || n === 'ToyCar') return paint1;
@@ -3065,7 +3065,7 @@ function coastalFacade(mat) {
           cfLit = (cfRoom*.62+.23+.43*cfLobby)*cfGlazedFace*(.75+.25*cfUV.y);
         } else if (vCFstyle.y > 1.5) diffuseColor.rgb = cfTrim * .37;
         else diffuseColor.rgb = cfTrim * (cfFace.y > .5 ? .69 : .97);`)
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance += mix(vec3(.84,.55,.31),vec3(.42,.67,.80),step(.57,vCFstyle.x)) * cfLit * uNight * .49;');
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance += mix(vec3(.84,.55,.31),vec3(.42,.67,.80),step(.57,vRoomRay.w)) * cfLit * uNight * .68;');
     mapInteriors(sh, 'cfGlazedFace', 'cfGrid', 'vec2(.964,.902)', 'vec2(1.26,1.04)');
     glazeWindows(sh, 'cfGlazedFace');
   };
@@ -3219,7 +3219,7 @@ function propMat(kind, wallMap) {
       sh.vertexShader = sh.vertexShader.replace('#include <common>','#include <common>\nattribute float marketGlass; attribute float marketGlow; varying vec2 vMarketPos; varying float vMarketGlass; varying float vMarketGlow;')
         .replace('#include <begin_vertex>','#include <begin_vertex>\n vMarketPos = position.xy; vMarketGlass = marketGlass * abs(normal.z); vMarketGlow = marketGlow;');
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>','#include <common>\n varying vec2 vMarketPos; varying float vMarketGlass; varying float vMarketGlow; uniform float uNight;')
-        .replace('#include <emissivemap_fragment>','#include <emissivemap_fragment>\n totalEmissiveRadiance += diffuseColor.rgb * vMarketGlow * uNight * .78;');
+        .replace('#include <emissivemap_fragment>','#include <emissivemap_fragment>\n totalEmissiveRadiance += diffuseColor.rgb * vMarketGlow * uNight * 1.28;');
       // Five storefront bays, each .188 of the local building width.
       mapInteriors(sh, 'vMarketGlass', 'vec2(vMarketPos.x/.188+.5, (vMarketPos.y-.443)/.72+.5)',
         'vec2(.926,.946)', 'vec2(1.3,.96)');
@@ -3233,7 +3233,7 @@ function propMat(kind, wallMap) {
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vBP; varying vec3 vBN; varying float vSeed;')
         .replace('#include <begin_vertex>', '#include <begin_vertex>\n#ifdef USE_INSTANCING\n vBP = position * vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz)); vSeed = instanceMatrix[3].x * 0.137 + instanceMatrix[3].z * 0.291;\n#else\n vBP = position; vSeed = 0.0;\n#endif\n vBN = normal;');
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vBP; varying vec3 vBN; varying float vSeed; uniform float uNight; float bh(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }')
-        .replace('#include <color_fragment>', '#include <color_fragment>\n vec2 g = vec2(0.0); float bwin = 0.0; float blit = 0.0; vec3 ban = abs(vBN);\n if (ban.y < 0.5) { float u = ban.x > ban.z ? vBP.z : vBP.x; g = vec2(u/3.4, vBP.y/3.8); vec2 id = floor(g); vec2 f = fract(g); bwin = step(0.2,f.x)*step(f.x,0.8)*step(0.24,f.y)*step(f.y,0.76)*step(3.0, vBP.y); blit = step(0.5, bh(id + vSeed)) * bwin; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.15,0.21,0.29) * (0.9 + 0.2*bh(vec2(floor(vBP.y/3.8), vSeed))), bwin * 0.8); }\n diffuseColor.rgb *= mix(0.62, 1.0, smoothstep(0.0, 6.0, vBP.y)) * (0.93 + 0.14 * bh(vec2(floor(vBP.y / 3.8), vSeed + 7.0)));')
+        .replace('#include <color_fragment>', '#include <color_fragment>\n vec2 g = vec2(0.0); float bwin = 0.0; float blit = 0.0; vec3 ban = abs(vBN);\n if (ban.y < 0.5) { float u = ban.x > ban.z ? vBP.z : vBP.x; g = vec2(u/3.4, vBP.y/3.8); vec2 id = floor(g); vec2 f = fract(g); bwin = step(0.2,f.x)*step(f.x,0.8)*step(0.24,f.y)*step(f.y,0.76)*step(3.0, vBP.y); blit = step(.5, fract(dot(id,vec2(.381966,.618034))+vSeed)) * bwin; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.15,0.21,0.29) * (0.9 + 0.2*bh(vec2(floor(vBP.y/3.8), vSeed))), bwin * 0.8); }\n diffuseColor.rgb *= mix(0.62, 1.0, smoothstep(0.0, 6.0, vBP.y)) * (0.93 + 0.14 * bh(vec2(floor(vBP.y / 3.8), vSeed + 7.0)));')
         .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance += vec3(1.0,0.7,0.38) * blit * uNight * 1.15;');
       mapInteriors(sh, 'bwin', 'g', 'vec2(.60,.52)', 'vec2(1.5,1.55)');
       glazeWindows(sh, 'bwin');
@@ -3273,12 +3273,157 @@ function buildEvents(W) {
   return { events: ev, traps: traps };
 }
 
+function rearLightPosition(target, dims) {
+  return target.set(0, Math.max(.55,dims.belt*.85), -dims.L*.5-.24);
+}
+
+// Visible emission lives in the source materials. A small, fixed light budget
+// supplies diffuse and specular light to nearby PBR surfaces without compiling
+// a new shader every time a vehicle arrives or a storefront leaves view.
+function createSpillLights(scene) {
+  const cells = new Map(), size = 40, key = (i,j) => i*65536+j;
+  const slots = [], candidates = [], tails = new WeakMap(), chosen = new Set();
+  const amber = lin('#ffb360'), room = lin('#ffd29b'), cool = lin('#9cdcff');
+  const red = lin('#ff1220'), market = lin('#8ceaff');
+  const position = new THREE.Vector3();
+  function add(kind, x, y, z, color, power, range, nx=0, nz=0, material=null) {
+    const id = key(Math.floor(x/size), Math.floor(z/size));
+    if (!cells.has(id)) cells.set(id, []);
+    cells.get(id).push({kind,x,y,z,color,power,range,nx,nz,material});
+  }
+  function register(kind,x,y,z,w,h,d,angle,color) {
+    if (kind === 'neon') {
+      add('sign', x, y+.16, z, color, w>6 || d>6 ? 3.6 : 2.1, w>6 || d>6 ? 23 : 15);
+      return;
+    }
+    if (!['building','house','coastalBuilding','marketFront','divideBarn'].includes(kind)) return;
+    const c = Math.cos(angle), s = Math.sin(angle);
+    function pane(u,v,height,nx,nz,tint,power) {
+      add('window',x+c*u+s*v,y+height,z-s*u+c*v,tint,power,25,c*nx+s*nz,c*nz-s*nx);
+    }
+    if (kind === 'divideBarn') {
+      pane(2.9*w,4.2*d,3.1*h,0,1,room,1.25);
+      return;
+    }
+    if (kind === 'marketFront') {
+      for (const side of [-1,1]) pane(0,side*(d*.5+.1),h*.48,0,side,market,2.1);
+      return;
+    }
+    // Represent each group of ground-facing windows by one spill source.
+    const coastal = kind === 'coastalBuilding', seed = x*.137 + z*.291;
+    if (!coastal && h < 4.72) return;
+    // Use the same instance seed as vRoomRay.w for warm and cool facades.
+    const facadeSeed = x*.0731 + z*.1477;
+    const tint = coastal && facadeSeed-Math.floor(facadeSeed) >= .57 ? cool : room;
+    for (const axis of [0,1]) {
+      const span = axis ? d : w, offset = (axis ? w : d)*.5+.15;
+      const count = Math.max(1, Math.ceil(span/12));
+      for (let i=0; i<count; i++) {
+        let u = span*((i+.5)/count-.5), height = Math.min(h*.6,4.2);
+        if (!coastal) {
+          // Match the first occupied row in the building shader.
+          const bay = Math.floor(u/3.4);
+          const lit = k => { const f = k*.381966 + .618034 + seed; return f-Math.floor(f)>=.5; };
+          const k = [bay,bay-1,bay+1].find(k => Math.abs((k+.5)*3.4)<span*.5 && lit(k));
+          if (k === undefined) continue;
+          u = (k+.5)*3.4; height = Math.min(5.7,h-.1);
+        }
+        for (const side of [-1,1]) {
+          if (axis) pane(side*offset,u,height,side,0,tint,1.65);
+          else pane(u,side*offset,height,0,side,tint,1.65);
+        }
+      }
+    }
+  }
+  function gantry(mesh) {
+    add('sign',mesh.position.x,mesh.position.y+6.9,mesh.position.z,amber,2.8,23,0,0,mesh.material);
+  }
+  function update(p,dt,quality,night,game,remotes) {
+    const limit = [3,4,6][quality] || 3;
+    while (slots.length < limit) {
+      const light = new THREE.PointLight(0xffffff,0,1,2);
+      scene.add(light); slots.push({light,source:null});
+    }
+    while (slots.length > limit) scene.remove(slots.pop().light);
+    candidates.length = 0;
+    const cx = Math.floor(p.x/size), cz = Math.floor(p.z/size);
+    for (let i=cx-1;i<=cx+1;i++) for(let j=cz-1;j<=cz+1;j++) {
+      const list = cells.get(key(i,j));
+      if (!list) continue;
+      for (const a of list) {
+        const dx = p.x-a.x, dz = p.z-a.z, d2 = dx*dx+dz*dz;
+        if (d2>35*35 || dx*a.nx+dz*a.nz < -.1) continue;
+        const brightness = a.material ? a.material.emissiveIntensity :
+          a.kind === 'window' ? night : .18+.82*night;
+        a.intensity = a.power * brightness;
+        if (a.intensity <= 0) continue;
+        a.score = a.intensity/(30+d2);
+        candidates.push(a);
+      }
+    }
+    // Traffic clones share geometry, but each has an independent brake material.
+    function tail(car) {
+      if (!car || !car.mesh || !car.mesh.visible || car.active === false) return;
+      const mesh = car.mesh, api = mesh.userData.api;
+      const mat = car.tailMat || (api && api.tailMat);
+      if (!mat || !api || !mat.emissiveIntensity) return;
+      rearLightPosition(position, api.dims)
+        .applyQuaternion(mesh.quaternion).add(mesh.position);
+      const dx = p.x-position.x, dz = p.z-position.z, d2 = dx*dx+dz*dz;
+      if (d2>30*30) return;
+      let a = tails.get(mesh);
+      if (!a) { a = {kind:'tail',color:red,range:9}; tails.set(mesh,a); }
+      a.x = position.x; a.y = position.y; a.z = position.z;
+      a.intensity = mat.emissiveIntensity * .61;
+      // Give a lead car's tail lights priority over our own on low settings.
+      a.score = a.intensity/(30+d2) * (car === game.player ? .27 : 1);
+      candidates.push(a);
+    }
+    tail(game.player);
+    for (const v of game.parked) if (v !== game.player) tail(v);
+    game.traffic.forEach(tail); game.rivals.forEach(tail); game.chasers.forEach(tail);
+    for (const id in remotes) tail(remotes[id]);
+    // Reserve one slot per category, then fill spare slots by proximity.
+    // Retain close scores across frames to avoid flickering between neighbours.
+    for (const slot of slots) if (slot.source) slot.source.score *= 1.18;
+    candidates.sort((a,b) => b.score-a.score);
+    chosen.clear();
+    for (const kind of ['sign','window','tail']) {
+      const first = candidates.find(a => a.kind===kind);
+      if (first) chosen.add(first);
+    }
+    for (const a of candidates) { if (chosen.size >= limit) break; chosen.add(a); }
+    for (const slot of slots) if (!chosen.delete(slot.source)) slot.source = null;
+    const gain = 1-Math.exp(-dt*22);
+    for (const slot of slots) {
+      const light = slot.light;
+      if (!slot.source && chosen.size && light.intensity < .055) {
+        slot.source = chosen.values().next().value;
+        chosen.delete(slot.source);
+      }
+      const a = slot.source;
+      if (a) {
+        light.position.set(a.x,a.y,a.z);
+        light.color.copy(a.color); light.distance = a.range;
+      }
+      light.intensity += ((a ? a.intensity : 0)-light.intensity)*gain;
+      if (!a && light.intensity < .005) light.intensity = 0;
+    }
+  }
+  return {register,gantry,update};
+}
+
 function trapGantry(t) {
   const items = [], ang = Math.atan2(t.tx, t.tz), cs = Math.cos(ang), sn = Math.sin(ang), w = 12;
   const at = function (lx, ly, sx, sy, sz, hex) { return cg(new THREE.BoxGeometry(1, 1, 1), hex, mat4(0, 0, 0, 1, 1, 1).premultiply(new THREE.Matrix4().makeTranslation(lx, ly, 0)).multiply(new THREE.Matrix4().makeScale(sx, sy, sz))); };
   items.push(at(-w, 3.5, 0.5, 7, 0.5, '#2b2f38'), at(w, 3.5, 0.5, 7, 0.5, '#2b2f38'), at(0, 7.2, 2 * w + 1, 1.5, 0.7, '#1b1e25'), at(0, 7.2, 2 * w - 2, 1.1, 0.8, '#ffb13b'));
   const geo = mergeC(items);
-  const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.3, emissive: lin('#ff9a1f'), emissiveIntensity: 0.0 }));
+  const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.3, emissive: lin('#ff9a1f'), emissiveIntensity: .8 }));
+  // Only the amber display emits; the gantry legs remain dark steel.
+  m.material.onBeforeCompile = function (sh) {
+    sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>',
+      '#include <emissivemap_fragment>\n totalEmissiveRadiance *= step(.55, diffuseColor.r);');
+  };
   m.rotation.y = ang; m.position.set(t.x, terrH(t.x, t.z) + 0.2, t.z); return m;
 }
 
@@ -3322,6 +3467,7 @@ function buildWorld(mapIdx, quality) {
   W.waterY = th.wl === null ? -1e9 : th.wl;
   const F = generateRoads(map); W.F = F; W.net = F.net;
   const sc = W.scene; sc.fog = new THREE.FogExp2(0xaabbcc, map.fog);
+  W.spill = createSpillLights(sc);
   W.sky = makeSky(); sc.add(W.sky);
   W.hemi = new THREE.HemisphereLight(0xffffff, 0x555555, 0.8); sc.add(W.hemi);
   W.sun = new THREE.DirectionalLight(0xffffff, 2); W.sun.castShadow = q >= 1;
@@ -3359,6 +3505,7 @@ function buildWorld(mapIdx, quality) {
     return mats[kind] || (mats[kind] = propMat(kind, wallMap));
   };
   const put = function (kind, x, y, z, sx, sy, sz, ry, col, lamp) {
+    W.spill.register(kind,x,y,z,sx,sy,sz,ry,col);
     const cx = Math.floor(x / CH), cz = Math.floor(z / CH), key = cx * 4096 + cz;
     let ch = store.get(key); if (!ch) store.set(key, ch = { cx: cx, cz: cz, kinds: {} });
     (ch.kinds[kind] || (ch.kinds[kind] = [])).push({ m: mat4(x, y, z, sx, sy, sz, ry), c: col, lamp: lamp });
@@ -3640,7 +3787,7 @@ function buildWorld(mapIdx, quality) {
 
   /* events and markers */
   const E = buildEvents(W); W.events = E.events; W.traps = E.traps;
-  W.traps.forEach(function (t) { t.mesh = trapGantry(t); sc.add(t.mesh); });
+  W.traps.forEach(function (t) { t.mesh = trapGantry(t); sc.add(t.mesh); W.spill.gantry(t.mesh); });
   const beamMat = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false, uniforms: { uCol: { value: new THREE.Color(1, 0.7, 0.2) }, uT: { value: 0 }, uCam: { value: new THREE.Vector3() } },
     vertexShader: 'varying float vY; varying vec3 vW; void main(){ vY = position.y; vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
@@ -3687,7 +3834,7 @@ function buildWorld(mapIdx, quality) {
     W.sun.position.set(px + W.sunDir.x * 250, W.heightAt(px, pz) + W.sunDir.y * 250, pz + W.sunDir.z * 250); W.sun.target.position.set(px, 0, pz); W.sun.target.updateMatrixWorld();
     if (W.water) W.water.position.set(px, W.waterY, pz);
     beamMat.uniforms.uT.value = W.time; if (camPos) beamMat.uniforms.uCam.value.copy(camPos);
-    if (W.neonMat) W.neonMat.color.setScalar(0.55 + 0.65 * NIGHT.value);
+    if (W.neonMat) W.neonMat.color.setScalar(0.55 + 1.65 * NIGHT.value);
     if (W.lampMat) W.lampMat.color.setRGB(1, 0.85, 0.5).multiplyScalar(0.08 + 3.2 * NIGHT.value);
     vt -= dt; if (vt <= 0) {
       const tier = W.quality; vt = 0.25; const vd = (tier >= 2 ? 1250 : tier === 1 ? 1000 : 750) + 280;
@@ -4112,6 +4259,10 @@ const Garage = {
     if (this.car) { root.remove(this.car); disposeTree(this.car); }
     if (this.driver) { root.remove(this.driver); disposeTree(this.driver); }
     this.car = buildCarMesh(CARS[this.carId], profileFor(this.carId, this.mods), {});
+    const api = this.car.userData.api;
+    const rear = new THREE.PointLight(api.tailMat.emissive, api.tailMat.emissiveIntensity*.61, 9, 2);
+    rearLightPosition(rear.position, api.dims);
+    this.car.add(rear);
     this.car.position.y = 0.18; root.add(this.car); this.car.traverse(function (o) { if (o.isMesh && o.name !== 'contact-shadow') o.castShadow = true; });
     const fig = buildDriver(SAVE.driver, { seated: false }); fig.position.set(-3.4, 0.18, 1.0); fig.rotation.y = 0.9; fig.traverse(function (o) { if (o.isMesh) o.castShadow = true; });
     this.driver = fig; root.add(fig);
@@ -5532,11 +5683,16 @@ const Game = {
     // meshes
     if (onFoot) { w.mesh.visible = true; w.mesh.rotation.y = w.h; w.mesh.position.set(w.x, w.y, w.z); v.applyMesh(dt, v.x, v.z, v.h); }
     else v.applyMesh(dt, P.x, P.z, P.h);
-    this.parked.forEach(function (p) { if (p !== v) p.applyMesh(dt, p.x, p.z, p.h); });
-    this.chasers.forEach(function (c) { c.mesh.visible = true; });
+    this.parked.forEach(function (p) { if (p !== v) { p.api.setNight(W.night); p.applyMesh(dt, p.x, p.z, p.h); } });
+    this.chasers.forEach(function (c) {
+      c.mesh.visible = true;
+      const api = c.mesh.userData.api;
+      api.setNight(W.night); api.setBrake(false);
+    });
     Net.update(dt, P, v);
     this.rivals.forEach((r) => { const q = this.interp(r, alpha); r.applyMesh(dt, q.x, q.z, q.h); r.api.setNight(W.night); });
     this.recycleTraffic(dt);
+    W.spill.update(P,dt,W.quality,NIGHT.value,this,Net.remotes);
     // effects
     this.updatePeds(dt); this.updateCops(dt);
     this.effects(dt, v);

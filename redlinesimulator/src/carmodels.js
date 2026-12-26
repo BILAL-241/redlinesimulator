@@ -139,7 +139,7 @@ const CarModels = {
     const pick = function (m, mesh) {
       const n = (m && m.name) || '', mn = (mesh && mesh.name) || '';
       if (/Headlight/.test(mn) || /Headlight/.test(n)) { heads.push(head); return head; }
-      if (/Taillight|Turnsignal|Brakelight/.test(mn) || /Brakelight|Taillight/.test(n)) { tails.push(tail); return tail; }
+      if (/(?:tail|brake|rear)[ _-]?(?:light|lamp)|turn[ _-]?signal/i.test(mn + " " + n)) { tails.push(tail); return tail; }
       if (/glass|windshield|windscreen|window/i.test(mn + " " + n)) return glass;
       if (/Rim|mesh_20|Brake|Disc|Wheel|mesh_19/.test(mn) || /^Rim/.test(n)) return rim;
       if (/^Paint 1/.test(n) || n === 'ToyCar') return paint1;
