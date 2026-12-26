@@ -312,6 +312,134 @@ function roadTexture(map) {
   }, null, true);
 }
 
+// A local tangent plane is exact on city streets. On hills the shader fades
+// the reflection as the road departs from this plane.
+function makeRoadMirror(W) {
+  const camera = new THREE.PerspectiveCamera();
+  const target = new THREE.WebGLRenderTarget(1,1,{
+    minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+    generateMipmaps: false, stencilBuffer: false, encoding: THREE.LinearEncoding
+  });
+  const uniforms = {
+    uStreet: { value: target.texture }, uStreetVP: { value: new THREE.Matrix4() },
+    uRoadPlane: { value: new THREE.Vector4() }, uMirrorGain: { value: 0 }
+  };
+  const point = new THREE.Vector3(), direction = new THREE.Vector3(), normal = new THREE.Vector3();
+  const plane = new THREE.Plane(), viewPlane = new THREE.Plane();
+  const clip = new THREE.Vector4(), corner = new THREE.Vector4();
+  const lastEye = new THREE.Vector3(), lastRotation = new THREE.Quaternion();
+  const size = new THREE.Vector2(), oldSky = new THREE.Vector3(), ground = {}, hidden = [];
+  let elapsed = 0, lastFov = 0;
+  function hide(o) { if (o && o.visible) { hidden.push(o); o.visible = false; } }
+  function render(renderer, eye, focus, dt) {
+    const q = W.quality;
+    renderer.getDrawingBufferSize(size);
+    const scale = Math.min(.65, [288,480,768][q] / Math.max(1,size.x,size.y));
+    const width = Math.max(1,Math.round(size.x*scale)), height = Math.max(1,Math.round(size.y*scale));
+    elapsed += dt;
+    // Reproject the previous capture between refreshes. Force a new one on
+    // sharp turns, camera switches, teleports and display resizes.
+    if (uniforms.uMirrorGain.value && width === target.width && height === target.height &&
+        elapsed < [1/20,1/30,1/60][q] - .001 && lastEye.distanceToSquared(eye.position) < 4 &&
+        Math.abs(lastRotation.dot(eye.quaternion)) > .999 && Math.abs(lastFov-eye.fov) < 2) return;
+    W.ground(focus.x,focus.z,ground);
+    normal.set(ground.nx,ground.ny,ground.nz).normalize();
+    point.set(focus.x,ground.y,focus.z);
+    plane.setFromNormalAndCoplanarPoint(normal,point);
+    const above = plane.distanceToPoint(eye.position);
+    if (above < .08) { uniforms.uMirrorGain.value = 0; return; }
+    target.setSize(width,height);
+    eye.updateMatrixWorld();
+    camera.position.copy(eye.position).addScaledVector(normal,-2*above);
+    eye.getWorldDirection(direction).reflect(normal);
+    camera.up.set(0,1,0).applyQuaternion(eye.quaternion).reflect(normal);
+    camera.lookAt(point.copy(camera.position).add(direction));
+    camera.updateMatrixWorld();
+    camera.projectionMatrix.copy(eye.projectionMatrix);
+    // Replace the near plane with the street so geometry below it is clipped.
+    viewPlane.copy(plane).applyMatrix4(camera.matrixWorldInverse);
+    clip.set(viewPlane.normal.x,viewPlane.normal.y,viewPlane.normal.z,viewPlane.constant);
+    const m = camera.projectionMatrix.elements;
+    corner.set((Math.sign(clip.x)+m[8])/m[0], (Math.sign(clip.y)+m[9])/m[5], -1, (1+m[10])/m[14]);
+    clip.multiplyScalar(2/clip.dot(corner));
+    m[2]=clip.x; m[6]=clip.y; m[10]=clip.z+1; m[14]=clip.w;
+    camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+    const previous = renderer.getRenderTarget(), tone = renderer.toneMapping;
+    const shadows = renderer.shadowMap.autoUpdate;
+    oldSky.copy(W.sky.position);
+    try {
+      // Never sample the texture currently being drawn. Skip the underground
+      // terrain, cockpit, water and distant chunks that cannot contribute.
+      hide(W.roadMesh); hide(W.terrain); hide(W.water); hide(eye);
+      const range = q === 0 ? 435 : 575;
+      for (const chunk of W.chunks) {
+        const dx = chunk.userData.cx-focus.x, dz = chunk.userData.cz-focus.z;
+        if (dx*dx+dz*dz > range*range) hide(chunk);
+      }
+      // Omit distant vehicle draw calls and screen-facing multiplayer labels.
+      const carRange = [62,96,145][q];
+      for (const o of W.scene.children) {
+        if (!o.visible || !o.userData.api || !o.userData.api.dims) continue;
+        const dx = o.position.x-focus.x, dz = o.position.z-focus.z;
+        if (dx*dx+dz*dz > carRange*carRange) hide(o);
+        else for (const child of o.children) if (child.isSprite) hide(child);
+      }
+      W.sky.position.copy(camera.position);
+      renderer.shadowMap.autoUpdate = false;
+      renderer.toneMapping = THREE.NoToneMapping;
+      renderer.setRenderTarget(target);
+      if (!renderer.autoClear) renderer.clear();
+      renderer.render(W.scene,camera);
+      uniforms.uStreetVP.value.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+      uniforms.uRoadPlane.value.set(normal.x,normal.y,normal.z,plane.constant);
+      uniforms.uMirrorGain.value = 1;
+      lastEye.copy(eye.position); lastRotation.copy(eye.quaternion); lastFov = eye.fov; elapsed = 0;
+    } finally {
+      W.sky.position.copy(oldSky);
+      for (const o of hidden) o.visible = true;
+      hidden.length = 0;
+      renderer.shadowMap.autoUpdate = shadows;
+      renderer.toneMapping = tone;
+      renderer.setRenderTarget(previous);
+    }
+  }
+  return { uniforms, render, dispose: () => target.dispose() };
+}
+
+function wetRoadShader(sh, mirror) {
+  roadNormals(sh);
+  Object.assign(sh.uniforms,mirror.uniforms);
+  sh.vertexShader = `uniform mat4 uStreetVP;
+    uniform vec4 uRoadPlane;
+    varying vec4 vStreet;
+    varying float vRoadHeight;
+  ` + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
+    vec4 roadPoint = modelMatrix * vec4(transformed,1.);
+    vRoadHeight = dot(roadPoint,uRoadPlane);
+    vStreet = uStreetVP * roadPoint;`);
+  sh.fragmentShader = `uniform sampler2D uStreet;
+    uniform float uMirrorGain;
+    varying vec4 vStreet;
+    varying float vRoadHeight;
+  ` + sh.fragmentShader.replace('#include <tonemapping_fragment>', `
+    // Perspective projection produces the upside-down image; preserve the
+    // original asphalt UVs for the painted lines and tyre wear.
+    vec2 streetUV = vStreet.xy / max(vStreet.w,.001) * .5 + .5;
+    vec2 edge = min(streetUV, 1.-streetUV);
+    float valid = smoothstep(.0,.045,min(edge.x,edge.y)) * step(.01,vStreet.w);
+    valid *= (1.-smoothstep(.12,1.25,abs(vRoadHeight))) * (1.-smoothstep(72.,150.,vViewPosition.z));
+    float grazing = 1.-clamp(dot(normalize(vViewPosition),geometryNormal),0.,1.);
+    float wet = .22 + .42*grazing*grazing;
+    float paint = smoothstep(.13,.52,max(diffuseColor.r,diffuseColor.g));
+    vec2 ripple = (normal.xy-geometryNormal.xy)*vec2(.017,.033);
+    vec2 coord = clamp(streetUV+ripple,.005,.995);
+    vec2 smear = vec2(0.,.0018+.003*abs(ripple.y)*75.);
+    vec3 street = texture2D(uStreet,coord).rgb*.5;
+    street += (texture2D(uStreet,coord+smear).rgb + texture2D(uStreet,coord-smear).rgb)*.25;
+    gl_FragColor.rgb = mix(gl_FragColor.rgb,street,wet * valid * (1.-.82*paint) * uMirrorGain);
+    #include <tonemapping_fragment>`);
+}
+
 function buildRoadMesh(W) {
   const roads = W.net.roads, pos = [], uv = [], idx = [], wl = W.waterY, hasW = wl > -1e8;
   roads.forEach(function (r) {
@@ -334,9 +462,10 @@ function buildRoadMesh(W) {
   const nr = g.attributes.normal; for (let i = 0; i < nr.count; i++) nr.setXYZ(i, 0, 1, 0);
   const surface = roadTexture(W.map);
   const mat = new THREE.MeshStandardMaterial({ map: surface, emissiveMap: surface, emissive: lin('#aebfdb'), emissiveIntensity: 0,
-    normalMap: noiseNormalMap(1729, 256, 1), normalScale: new THREE.Vector2(.48, .48),
-    roughness: 0.86, metalness: 0.0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
-  mat.onBeforeCompile = roadNormals;
+    normalMap: noiseNormalMap(1729, 256, 1), normalScale: new THREE.Vector2(.26, .26),
+    roughness: 0.32, metalness: 0.0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  W.roadMirror = makeRoadMirror(W);
+  mat.onBeforeCompile = function (sh) { wetRoadShader(sh,W.roadMirror); };
   const mesh = new THREE.Mesh(g, mat); mesh.receiveShadow = true; mesh.frustumCulled = false; mesh.name = 'roads';
   return mesh;
 }
@@ -1301,6 +1430,7 @@ function buildWorld(mapIdx, quality) {
     }
   };
   W.dispose = function () {
+    W.roadMirror.dispose();
     W.roadMesh.material.normalMap.dispose();
     if (wallMap) wallMap.dispose();
     disposeTree(sc); W.terrain.userData.dispose(); Object.keys(mats).forEach(function (k) { mats[k].dispose(); });

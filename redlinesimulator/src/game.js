@@ -583,7 +583,11 @@ const Game = {
   render: function (dt) {
     const W = this.W, active = this.cockpitSync(dt), hidden = [];
     if(active) this.player.mesh.traverse(o => { if(o.isMesh && o.visible && o.name !== 'contact-shadow'){hidden.push(o);o.visible=false;} });
-    try { glRender(W.scene, GL.camera, W.exposure); }
+    try {
+      const focus = this.onFoot ? this.walk : this.player;
+      W.roadMirror.render(GL.renderer, GL.camera, focus, dt);
+      glRender(W.scene, GL.camera, W.exposure);
+    }
     finally { for (const mesh of hidden) mesh.visible = true; }
   },
 
