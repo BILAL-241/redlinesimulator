@@ -112,6 +112,7 @@ const Game = {
     const map = MAPS[idx], q = qualityLevel();
     this.W = buildWorld(idx, q); this.mapIdx = idx; this.miniT = 0; const W = this.W;
     this.onFoot = false; this.walk = null; this.parked = []; this.chasers = []; this.cops = []; this.peds = []; this.wanted = 0; this.lostT = 0;
+    W.weather = makeStreetWeather(W,this.smoke.mat.uniforms.map.value);
     W.environments = this.worldEnv; [this.smoke.points, this.spark.points, this.flame.points].forEach(function (p) { W.scene.add(p); });
     this.hours = mapClock(map); this.todT = 0;
     this.makePlayer();
@@ -512,6 +513,7 @@ const Game = {
     this.rivals.forEach((r) => { const q = this.interp(r, alpha); r.applyMesh(dt, q.x, q.z, q.h); r.api.setNight(W.night); });
     this.recycleTraffic(dt);
     W.spill.update(P,dt,W.quality,NIGHT.value,this,Net.remotes);
+    W.weather.update(dt,this,Net.remotes,GL.h*GL.pr);
     // effects
     this.updatePeds(dt); this.updateCops(dt);
     this.effects(dt, v);

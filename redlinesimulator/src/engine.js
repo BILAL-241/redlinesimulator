@@ -333,6 +333,126 @@ class Particles {
   dispose() { this.geo.dispose(); this.mat.dispose(); }
 }
 
+// Static per-drop seeds. The GPU advances the entire rain volume in one draw.
+function makeRainStreaks(clock) {
+  const count = 5200, random = mulberry32(725103), seeds = new Float32Array(count*4);
+  for (let i=0; i<seeds.length; i++) seeds[i] = random();
+  const geo = new THREE.InstancedBufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute([
+    -1,-1,0, 1,-1,0, 1,1,0, -1,1,0
+  ],3));
+  geo.setIndex([0,1,2,0,2,3]);
+  geo.setAttribute('dropSeed',new THREE.InstancedBufferAttribute(seeds,4));
+  geo.instanceCount = count;
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uRainTime: clock, uMotion: {value:new THREE.Vector2()},
+      uRainHeight: {value:720}, uDark: {value:1}
+    },
+    transparent:true, depthWrite:false, side:THREE.DoubleSide, fog:false,
+    vertexShader: `
+      attribute vec4 dropSeed;
+      uniform float uRainTime, uRainHeight;
+      uniform vec2 uMotion;
+      varying vec2 vDrop;
+      varying float vAlpha;
+      void main() {
+        vec3 velocity = vec3(1.65 + dropSeed.x, -mix(13.,22.,dropSeed.w), -.95);
+        // Wrap in world space so a moving camera passes through the rain.
+        vec3 box = vec3(52.,16.,52.);
+        vec3 delta = mod(dropSeed.xyz*box + velocity*uRainTime - cameraPosition,box)
+                     - vec3(26.,6.,26.);
+        vec3 p = mat3(viewMatrix)*delta;
+        vec3 relative = velocity - vec3(uMotion.x,0.,uMotion.y);
+        vec3 trail = mat3(viewMatrix)*relative;
+        vec2 tangent = trail.xy - p.xy * (trail.z/min(-.35,p.z));
+        vec2 side = normalize(vec2(-tangent.y,tangent.x)+vec2(.0001,0.));
+        float halfWidth = max(.006, -1.34*p.z/(uRainHeight*projectionMatrix[1][1]));
+        float exposure = min(.011, .38/max(length(trail),.01));
+        vAlpha = (.20+.29*dropSeed.w) * smoothstep(1.15,3.2,-p.z)
+               * (1.-smoothstep(12.,25.,length(delta.xz)))
+               * (1.-smoothstep(4.,6.,abs(delta.y-2.)));
+        vDrop = position.xy;
+        p += trail * (position.y*exposure);
+        p.xy += side * position.x * halfWidth;
+        gl_Position = projectionMatrix*vec4(p,1.);
+      }`,
+    fragmentShader: `
+      uniform float uDark;
+      varying vec2 vDrop;
+      varying float vAlpha;
+      void main() {
+        float edge = (1.-vDrop.x*vDrop.x) * (1.-abs(vDrop.y));
+        vec3 tint = mix(vec3(.72,.85,.98),vec3(.32,.49,.74),uDark);
+        gl_FragColor = vec4(tint,edge*vAlpha);
+        #include <tonemapping_fragment>
+        #include <encodings_fragment>
+      }`
+  });
+  const rain = new THREE.Mesh(geo,mat);
+  rain.frustumCulled = false; rain.renderOrder = 6; rain.name = 'rain-streaks';
+  return rain;
+}
+
+function makeStreetWeather(W, texture) {
+  const group = new THREE.Group(), rain = makeRainStreaks(W.sky.material.uniforms.uTime);
+  const mist = new Particles(720,false,texture), carry = new WeakMap();
+  const point = new THREE.Vector3(), axle = new THREE.Vector3(), random = mulberry32(10472);
+  const u = rain.material.uniforms;
+  mist.points.name = 'wheel-mist';
+  group.add(rain,mist.points);
+  W.scene.add(group);
+
+  // Emit from the same local contact centres used by the tyre shadows.
+  function spray(car,focus,dt) {
+    const mesh = car.mesh;
+    if (!mesh || !mesh.visible || car.active === false || car.water) return;
+    const contacts = mesh.userData.tyreContacts;
+    if (!contacts) return;
+    const dx = mesh.position.x-focus.x, dz = mesh.position.z-focus.z;
+    const range = [28,44,60][W.quality], d2 = dx*dx+dz*dz;
+    if (d2 >= range*range) return;
+    const vx = car.vx || 0, vz = car.vz || 0, speed = Math.hypot(vx,vz);
+    if (speed < 2) { carry.delete(mesh); return; }
+    const pressure = smoothstep(2,27,speed);
+    const fade = 1-smoothstep(.4,1,d2/(range*range));
+    const ticks = (carry.get(mesh)||0) + dt*(9+35*pressure)*fade;
+    carry.set(mesh,ticks%1);
+    const bursts = Math.min(4,Math.floor(ticks));
+    if (!bursts) return;
+    const ux = vx/speed, uz = vz/speed;
+    axle.set(1,0,0).applyQuaternion(mesh.quaternion);
+    for (const wheel of contacts) {
+      point.set(wheel.x,.07,wheel.z).applyQuaternion(mesh.quaternion).add(mesh.position);
+      const sign = Math.sign(wheel.x);
+      for (let i=0;i<bursts;i++) {
+        // Spread bursts along the last step, even at low frame rates.
+        const behind = .13 + speed*dt*(i+random()*.55)/bursts;
+        const fan = sign*(.45+random()*1.6);
+        const back = 1.2+random()*2.1;
+        mist.emit(point.x-ux*behind,point.y,point.z-uz*behind,
+          axle.x*fan-ux*back,.35+random()*(.55+pressure),axle.z*fan-uz*back,
+          .22+random()*.22,.24+pressure*.26,1.4+pressure*1.6,
+          .42,.54,.70,fade*pressure*(.13+random()*.13));
+      }
+    }
+  }
+
+  function update(dt,game,remotes,height) {
+    const focus = game.onFoot ? game.walk : game.player;
+    u.uRainHeight.value = Math.max(height,1);
+    u.uDark.value = W.night;
+    u.uMotion.value.set(focus.vx||0,focus.vz||0);
+    mist.update(dt,height);
+    if (!game.onFoot) spray(game.player,focus,dt);
+    for (const cars of [game.traffic,game.rivals,game.chasers]) {
+      for (const car of cars) spray(car,focus,dt);
+    }
+    for (const id in remotes) if (remotes[id].seen) spray(remotes[id],focus,dt);
+  }
+  return {group,update};
+}
+
 /* ------------------------------ SHOWROOM ------------------------------ */
 function box(w, h, d, mat, x, y, z) { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); m.position.set(x, y, z); return m; }
 function buildShowroom(renderer) {

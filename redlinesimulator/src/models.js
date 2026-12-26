@@ -845,6 +845,7 @@ function addContactShadow(group, api, contacts, tyreWidth) {
   shadow.name = 'contact-shadow';
   shadow.renderOrder = -2; // darken the surface before additive underglow
   group.add(shadow);
+  group.userData.tyreContacts = contacts;
   api.contactShadow = shadow;
   const up = new THREE.Vector3(0,1,0), local = new THREE.Vector3(), inverse = new THREE.Quaternion();
   api.alignShadow = function (nx, ny, nz) {

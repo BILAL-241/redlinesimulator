@@ -321,6 +321,7 @@ function makeRoadMirror(W) {
     generateMipmaps: false, stencilBuffer: false, encoding: THREE.LinearEncoding
   });
   const uniforms = {
+    uRainTime: W.sky.material.uniforms.uTime,
     uStreet: { value: target.texture }, uStreetVP: { value: new THREE.Matrix4() },
     uRoadPlane: { value: new THREE.Vector4() }, uMirrorGain: { value: 0 }
   };
@@ -370,6 +371,7 @@ function makeRoadMirror(W) {
     try {
       // Never sample the texture currently being drawn. Skip the underground
       // terrain, cockpit, water and distant chunks that cannot contribute.
+      if (W.weather) hide(W.weather.group);
       hide(W.roadMesh); hide(W.terrain); hide(W.water); hide(eye);
       const range = q === 0 ? 435 : 575;
       for (const chunk of W.chunks) {
@@ -406,7 +408,38 @@ function makeRoadMirror(W) {
   return { uniforms, render, dispose: () => target.dispose() };
 }
 
+// Two offset cell layers keep rings away from tile seams. Their gradients
+// perturb the PBR normal before the same normal distorts the street reflection.
+const ROAD_RAIN_GLSL = `
+uniform float uRainTime;
+vec2 rainRing(vec2 p, float pixel) {
+  vec2 cell = floor(p);
+  vec3 h = fract(vec3(cell.xyx)*vec3(.1031,.1030,.0973));
+  h += dot(h,h.yzx+33.33);
+  vec3 seed = fract((h.xxy+h.yzz)*h.zyx);
+  float age = fract(uRainTime*(.78+.62*seed.z)+seed.y);
+  vec2 v = fract(p)-(.30+.40*seed.xy);
+  float r = length(v);
+  float width = .019 + min(pixel,.055)*.65;
+  float d = (r-.26*age)/width;
+  float wave = d*exp(-d*d) - .48*(d+2.1)*exp(-(d+2.1)*(d+2.1));
+  return v/max(r,.001) * wave * smoothstep(0.,.12,age)
+       * (1.-smoothstep(.4,1.,age)) * (1.-smoothstep(.265,.3,r));
+}
+`;
+
 function wetRoadShader(sh, mirror) {
+  sh.fragmentShader = ROAD_RAIN_GLSL + sh.fragmentShader.replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+    vec2 rainPos = vDetailUV*3.;
+    vec2 footprint = fwidth(rainPos);
+    float pixel = max(footprint.x,footprint.y);
+    float crest = 0.;
+    float ringFade = (1.-smoothstep(.04,.16,pixel)) * (1.-smoothstep(14.,34.,vViewPosition.z));
+    if (ringFade > .001) {
+      vec2 slope = rainRing(rainPos,pixel) + rainRing(rainPos+vec2(17.5,32.5),pixel);
+      crest = length(slope)*ringFade;
+      normal = normalize(normal + mat3(viewMatrix)*vec3(slope.x,0.,slope.y)*(.64*ringFade));
+    }`);
   roadNormals(sh);
   Object.assign(sh.uniforms,mirror.uniforms);
   sh.vertexShader = `uniform mat4 uStreetVP;
@@ -436,6 +469,7 @@ function wetRoadShader(sh, mirror) {
     vec2 smear = vec2(0.,.0018+.003*abs(ripple.y)*75.);
     vec3 street = texture2D(uStreet,coord).rgb*.5;
     street += (texture2D(uStreet,coord+smear).rgb + texture2D(uStreet,coord-smear).rgb)*.25;
+    street += crest * (vec3(.13,.19,.26) + .34*street);
     gl_FragColor.rgb = mix(gl_FragColor.rgb,street,wet * valid * (1.-.82*paint) * uMirrorGain);
     #include <tonemapping_fragment>`);
 }
