@@ -786,7 +786,9 @@ function buildWorld(mapIdx, quality) {
   const sm = q >= 2 ? 2048 : 1024; W.sun.shadow.mapSize.set(sm, sm);
   const sh = W.sun.shadow.camera; sh.left = sh.bottom = -60; sh.right = sh.top = 60; sh.near = 10; sh.far = 500; W.sun.shadow.bias = -0.0004; W.sun.shadow.normalBias = 0.5;
   sc.add(W.sun); sc.add(W.sun.target);
-  W.moon = new THREE.DirectionalLight(0x8fa6ff, 0.4); W.moon.position.set(-200, 300, 100); sc.add(W.moon);
+  W.moon = new THREE.DirectionalLight(lin('#adc6ff'), 0.4); W.moon.position.set(-200, 300, 100); sc.add(W.moon);
+  W.horizon = new THREE.DirectionalLight(lin('#ffab61'), 0);
+  sc.add(W.horizon);
   W.terrain = makeTerrain(map, q); sc.add(W.terrain);
   W.roadMesh = buildRoadMesh(W); sc.add(W.roadMesh);
   if (th.wl !== null) { W.water = makeWater(map, th.wl); sc.add(W.water); }
@@ -1130,9 +1132,16 @@ function buildWorld(mapIdx, quality) {
 
   /* per-frame */
   let vt = 0;
-  W.update = function (px, pz, dt, camPos) {
+  W.update = function (px, pz, dt, camPos, heading) {
     W.time += dt; updateLamps(dt); W.terrain.userData.update(px, pz);
     if (camPos) W.sky.position.copy(camPos);
+    const sky = W.sky.material.uniforms;
+    sky.uTime.value = W.time;
+    if (Number.isFinite(heading)) {
+      sky.uAhead.value.set(Math.sin(heading), 0, Math.cos(heading));
+      W.horizon.position.copy(sky.uAhead.value);
+      W.horizon.position.y = .21;
+    }
     W.sun.position.set(px + W.sunDir.x * 250, W.heightAt(px, pz) + W.sunDir.y * 250, pz + W.sunDir.z * 250); W.sun.target.position.set(px, 0, pz); W.sun.target.updateMatrixWorld();
     if (W.water) W.water.position.set(px, W.waterY, pz);
     beamMat.uniforms.uT.value = W.time; if (camPos) beamMat.uniforms.uCam.value.copy(camPos);

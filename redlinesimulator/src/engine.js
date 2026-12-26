@@ -112,15 +112,33 @@ function makeEnvTexture(renderer, topHex, botHex, boost) {
   sc.traverse(function (o) { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
   return rt.texture;
 }
-// Outdoor environment: bright sky above, warm ground below, a sun softbox
-function makeWorldEnv(renderer) {
+// Pre-filter the two skies once. The moving amber highlight comes from the
+// directional horizon light, so steering never triggers a cubemap capture.
+function makeWorldEnvironments(renderer) {
+  return { day: makeWorldEnv(renderer, false), midnight: makeWorldEnv(renderer, true) };
+}
+function makeWorldEnv(renderer, midnight) {
   const sc = new THREE.Scene(), geo = new THREE.SphereGeometry(50, 32, 18);
-  const top = lin('#6fa4e0'), hor = lin('#dfe9f4'), bot = lin('#4a4f58'), pos = geo.attributes.position, cols = new Float32Array(pos.count * 3), c = new THREE.Color();
-  for (let i = 0; i < pos.count; i++) { const y = pos.getY(i) / 50; if (y > 0) c.copy(hor).lerp(top, Math.pow(y, 0.6)); else c.copy(hor).lerp(bot, Math.min(1, -y * 3)); cols[i * 3] = c.r * 1.2; cols[i * 3 + 1] = c.g * 1.2; cols[i * 3 + 2] = c.b * 1.2; }
+  const top = lin(midnight ? '#04091c' : '#6fa4e0');
+  const hor = lin(midnight ? '#344d78' : '#dfe9f4');
+  const bot = lin(midnight ? '#0d1120' : '#4a4f58');
+  const pos = geo.attributes.position, cols = new Float32Array(pos.count * 3), c = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i) / 50;
+    if (y > 0) c.copy(hor).lerp(top, Math.pow(y, .6));
+    else c.copy(hor).lerp(bot, Math.min(1, -y * 3));
+    c.multiplyScalar(1.2).toArray(cols, i*3);
+  }
   geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
   sc.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
-  const sun = new THREE.Mesh(new THREE.BoxGeometry(14, 14, 1), new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.95, 0.85).multiplyScalar(9) })); sun.position.set(30, 30, 18); sun.lookAt(0, 0, 0); sc.add(sun);
-  const soft = new THREE.Mesh(new THREE.BoxGeometry(40, 6, 1), new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 1, 1).multiplyScalar(2.2) })); soft.position.set(-25, 18, -20); soft.lookAt(0, 0, 0); sc.add(soft);
+  const key = new THREE.Mesh(new THREE.BoxGeometry(midnight ? 6 : 14, midnight ? 6 : 14, 1),
+    new THREE.MeshBasicMaterial({color: midnight ? lin('#aecaff').multiplyScalar(3.2) : new THREE.Color(1,.95,.85).multiplyScalar(9)}));
+  if (midnight) key.position.set(-16.5,30,12.6);
+  else key.position.set(30,30,18);
+  key.lookAt(0,0,0); sc.add(key);
+  const soft = new THREE.Mesh(new THREE.BoxGeometry(40, 6, 1),
+    new THREE.MeshBasicMaterial({color: midnight ? lin('#5676b9') : new THREE.Color(1,1,1).multiplyScalar(2.2)}));
+  soft.position.set(-25,18,-20); soft.lookAt(0,0,0); sc.add(soft);
   const pm = new THREE.PMREMGenerator(renderer), rt = pm.fromScene(sc, 0.02); pm.dispose();
   sc.traverse(function (o) { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
   return rt.texture;
@@ -318,7 +336,7 @@ class Particles {
 /* ------------------------------ SHOWROOM ------------------------------ */
 function box(w, h, d, mat, x, y, z) { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); m.position.set(x, y, z); return m; }
 function buildShowroom(renderer) {
-  const root = new THREE.Group(), env = makeEnvTexture(renderer, '#1c2540', '#07090f', 5);
+  const root = new THREE.Group(), env = makeEnvTexture(renderer, '#13234b', '#06091a', 3.4);
   const bgTex = canvasTex(512, 256, function (g, w, h) {
     const gr = g.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, '#070910'); gr.addColorStop(0.55, '#10172a'); gr.addColorStop(1, '#1b2742'); g.fillStyle = gr; g.fillRect(0, 0, w, h);
     const rg = g.createRadialGradient(w / 2, h * 0.78, 4, w / 2, h * 0.78, w * 0.4); rg.addColorStop(0, 'rgba(255,176,32,0.20)'); rg.addColorStop(1, 'rgba(255,176,32,0)'); g.fillStyle = rg; g.fillRect(0, 0, w, h);
@@ -339,8 +357,8 @@ function buildShowroom(renderer) {
   const ring = new THREE.Mesh(new THREE.TorusGeometry(4.15, 0.04, 8, 72), new THREE.MeshStandardMaterial({ color: 0x241609, roughness: 0.24, metalness: 0, emissive: new THREE.Color(0.95, 0.6, 0.12) })); ring.rotation.x = Math.PI / 2; ring.position.y = 0.19; tt.add(ring); root.add(tt);
   const strip = new THREE.MeshStandardMaterial({ color: 0x16171b, roughness: 0.24, metalness: 0, emissive: new THREE.Color(1.4, 1.5, 1.9) });
   for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2, s = box(0.25, 0.1, 9, strip, Math.cos(a) * 11, 14, Math.sin(a) * 11); s.rotation.y = -a; root.add(s); }
-  const key = new THREE.SpotLight(0xffffff, 1.7, 70, 0.6, 0.6, 1); key.position.set(8, 14, 9); key.target.position.set(0, 0.6, 0); key.castShadow = true; key.shadow.mapSize.set(1024, 1024); key.shadow.bias = -0.0003;
-  const rim = new THREE.SpotLight(lin('#ffb020'), 0.9, 70, 0.7, 0.6, 1); rim.position.set(-9, 6, -9); rim.target.position.set(0, 0.8, 0);
+  const key = new THREE.SpotLight(lin('#c3d7ff'), 1.55, 70, 0.6, 0.6, 1); key.position.set(8, 14, 9); key.target.position.set(0, 0.6, 0); key.castShadow = true; key.shadow.mapSize.set(1024, 1024); key.shadow.bias = -0.0003;
+  const rim = new THREE.SpotLight(lin('#ffab61'), 1.25, 70, 0.7, 0.6, 1); rim.position.set(-9, 5, 10); rim.target.position.set(0, 0.8, 0);
   const fill = new THREE.SpotLight(lin('#5aa8ff'), 1.0, 70, 0.8, 0.8, 1); fill.position.set(-10, 7, 8); fill.target.position.set(0, 0.6, 0);
   [key, rim, fill].forEach(function (l) { root.add(l); root.add(l.target); });
   root.add(new THREE.AmbientLight(0x8794b8, 0.3));

@@ -42,11 +42,11 @@ const Game = {
     if (!initGL()) return false;
     Input.init(); Garage.init();
     const tex = softTexture(); this.smoke = new Particles(500, false, tex); this.spark = new Particles(160, true, tex); this.flame = new Particles(120, true, tex);
-    this.worldEnv = makeWorldEnv(GL.renderer);
+    this.worldEnv = makeWorldEnvironments(GL.renderer);
     GL.onRebuild = function () { Game.rebuildAfterLoss(); };
     GL.onQuality = function () { Game.applyShadowFlags(); };
     window.onMoney = function (n, why) { Game.cash(n, why); };
-    this.hours = SAVE.clock[MAPS[SAVE.map].id] !== undefined ? SAVE.clock[MAPS[SAVE.map].id] : MAPS[SAVE.map].start;
+    this.hours = mapClock(MAPS[SAVE.map]);
     this.toMenu();
     this.last = performance.now();
     const self = this;
@@ -69,7 +69,7 @@ const Game = {
   },
   rebuildAfterLoss: function () {
     // texture-heavy objects are rebuilt after a context loss
-    const wasWorld = this.W !== null; this.disposeWorld(); Garage.leave(); Garage.showroom = null; Garage.init(); this.worldEnv = makeWorldEnv(GL.renderer);
+    const wasWorld = this.W !== null; this.disposeWorld(); Garage.leave(); Garage.showroom = null; Garage.init(); this.worldEnv = makeWorldEnvironments(GL.renderer);
     applyQuality(); if (wasWorld) this.toMenu(); else this.toMenu();
   },
   autoPause: function () { if (this.mode === 'roam') this.pause(); },
@@ -112,14 +112,14 @@ const Game = {
     const map = MAPS[idx], q = qualityLevel();
     this.W = buildWorld(idx, q); this.mapIdx = idx; this.miniT = 0; const W = this.W;
     this.onFoot = false; this.walk = null; this.parked = []; this.chasers = []; this.cops = []; this.peds = []; this.wanted = 0; this.lostT = 0;
-    W.scene.environment = this.worldEnv; [this.smoke.points, this.spark.points, this.flame.points].forEach(function (p) { W.scene.add(p); });
-    this.hours = SAVE.clock[map.id] !== undefined ? SAVE.clock[map.id] : map.start; this.todT = 0;
+    W.environments = this.worldEnv; [this.smoke.points, this.spark.points, this.flame.points].forEach(function (p) { W.scene.add(p); });
+    this.hours = mapClock(map); this.todT = 0;
     this.makePlayer();
     const p = SAVE.pos;
     if (p) this.teleport(p.x, p.z, p.h); else this.teleport(W.spawn.x, W.spawn.z, W.spawn.h);
     this.camH = this.player.h; this.snapCamera();
     this.buildTraffic(); this.spawnPeds(); applyTimeOfDay(W, this.hours, GL.camera.position); this.applyShadowFlags();
-    W.update(this.player.x, this.player.z, 0.01, GL.camera.position);
+    W.update(this.player.x, this.player.z, 0.01, GL.camera.position, this.player.h);
     this.missionBuild(); Net.joinWorld();
   },
   applyShadowFlags: function () {
@@ -134,7 +134,7 @@ const Game = {
     const id = SAVE.current, v = new Vehicle(id, SAVE.owned[id], 'player'), mesh = buildCarMesh(v.car, profileFor(id), {});
     v.mesh = mesh; v.api = mesh.userData.api; v.halfL = v.api.dims.L / 2; v.halfW = Math.min(1.0, v.api.dims.W / 2);
     mesh.traverse(function (o) { if (o.isMesh && o.name !== 'contact-shadow') o.castShadow = true; });
-    const sp = new THREE.SpotLight(0xfff0d8, 0, 110, 0.5, 0.7, 1.2); sp.position.set(0, 0.8, 1.8); sp.target.position.set(0, -0.3, 22); mesh.add(sp); mesh.add(sp.target); v.headL = sp; this.headL = sp;
+    const sp = new THREE.SpotLight(0xffbd78, 0, 110, 0.5, 0.7, 1.2); sp.position.set(0, 0.8, 1.8); sp.target.position.set(0, -0.3, 22); mesh.add(sp); mesh.add(sp.target); v.headL = sp; this.headL = sp;
     this.W.scene.add(mesh);
     if (this.player) { v.x = this.player.x; v.z = this.player.z; v.h = this.player.h; }
     v.px = v.x; v.pz = v.z; v.ph = v.h; this.player = v;
@@ -164,7 +164,7 @@ const Game = {
     this.drift.score = 0; this.waterT = 0; this.outT = 0;
   },
   savePos: function () {
-    if (this.W && this.player) { SAVE.pos = { x: this.player.x, z: this.player.z, h: this.player.h, map: this.mapIdx }; SAVE.clock[this.W.map.id] = this.hours; }
+    if (this.W && this.player) { SAVE.pos = { x: this.player.x, z: this.player.z, h: this.player.h, map: this.mapIdx }; if (!settings.midnight) SAVE.clock[this.W.map.id] = this.hours; }
   },
 
   /* ---------------------------- pause / map / garage ---------------------------- */
@@ -496,9 +496,9 @@ const Game = {
     const w = this.walk, onFoot = this.onFoot;
     this.pose = onFoot ? { x: w.x, z: w.z, h: w.h, y: w.y } : this.interp(v, alpha); const P = this.pose;
     // time of day
-    this.hours = (this.hours + dt * settings.daySpeed / 150) % 24; // Normal: a full day takes about an hour
+    if (!settings.midnight) this.hours = (this.hours + dt * settings.daySpeed / 150) % 24; // Normal: a full day takes about an hour
     this.todT -= dt; if (this.todT <= 0) { this.todT = 0.2; applyTimeOfDay(W, this.hours, GL.camera.position); v.api.setNight(W.night); if (this.headL) this.headL.intensity = 7 * clamp(W.night * 1.3, 0, 1); }
-    W.update(P.x, P.z, dt, GL.camera.position);
+    W.update(P.x, P.z, dt, GL.camera.position, P.h);
     // meshes
     if (onFoot) { w.mesh.visible = true; w.mesh.rotation.y = w.h; w.mesh.position.set(w.x, w.y, w.z); v.applyMesh(dt, v.x, v.z, v.h); }
     else v.applyMesh(dt, P.x, P.z, P.h);

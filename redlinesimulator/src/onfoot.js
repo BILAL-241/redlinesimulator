@@ -97,7 +97,7 @@ Object.assign(Game, {
     const v = new Vehicle(id, mods, 'player'), mesh = buildCarMesh(v.car, profileFor(id, mods), {});
     v.mesh = mesh; v.api = mesh.userData.api; v.halfL = v.api.dims.L / 2; v.halfW = Math.min(1.0, v.api.dims.W / 2);
     mesh.traverse(function (o) { if (o.isMesh && o.name !== 'contact-shadow') o.castShadow = true; });
-    const sp = new THREE.SpotLight(0xfff0d8, 0, 110, 0.5, 0.7, 1.2); sp.position.set(0, 0.8, 1.8); sp.target.position.set(0, -0.3, 22); mesh.add(sp); mesh.add(sp.target); v.headL = sp;
+    const sp = new THREE.SpotLight(0xffbd78, 0, 110, 0.5, 0.7, 1.2); sp.position.set(0, 0.8, 1.8); sp.target.position.set(0, -0.3, 22); mesh.add(sp); mesh.add(sp.target); v.headL = sp;
     this.W.scene.add(mesh); v.api.setNight(this.W.night);
     return v;
   },

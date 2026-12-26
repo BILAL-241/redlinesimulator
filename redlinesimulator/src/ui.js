@@ -121,8 +121,19 @@ const UI = {
     chips('s-un', [['kmh', 'km/h'], ['mph', 'mph']], settings.units, function (v) { settings.units = v; saveSettings(); });
     chips('s-cam', [[0, 'Chase'], [1, 'Close'], [2, 'Cockpit']], settings.camera, function (v) { settings.camera = v; saveSettings(); });
     chips('s-traf', [[0, 'Off'], [1, 'Light'], [2, 'Busy']], settings.traffic, function (v) { settings.traffic = v; saveSettings(); if (Game.W) Game.buildTraffic(); });
-    chips('s-day', [[0, 'Frozen'], [1, 'Normal'], [4, 'Fast']], settings.daySpeed, function (v) { settings.daySpeed = v; saveSettings(); });
-    chips('s-time', [[6, 'Dawn'], [12, 'Noon'], [18.5, 'Dusk'], [23, 'Night']], -1, function (v) { if (Game.W) { Game.hours = v; Game.todT = 0; } else Game.hours = v; });
+    chips('s-day', [['midnight', 'Midnight'], [0, 'Frozen'], [1, 'Normal'], [4, 'Fast']],
+      settings.midnight ? 'midnight' : settings.daySpeed, function (v) {
+        const map = Game.W ? Game.W.map : MAPS[SAVE.map];
+        if (!settings.midnight) SAVE.clock[map.id] = Game.hours;
+        settings.midnight = v === 'midnight';
+        if (!settings.midnight) settings.daySpeed = v;
+        Game.hours = mapClock(map); Game.todT = 0; saveSettings();
+      });
+    chips('s-time', [[6, 'Dawn'], [12, 'Noon'], [18.5, 'Dusk'], [23, 'Night']], -1, function (v) {
+      settings.midnight = false;
+      SAVE.clock[Game.W ? Game.W.map.id : MAPS[SAVE.map].id] = v;
+      Game.hours = v; Game.todT = 0; saveSettings();
+    });
   },
 
   /* ----- travel (map select) ----- */

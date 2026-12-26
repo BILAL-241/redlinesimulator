@@ -124,34 +124,42 @@ function makeTerrain(map, quality) {
 }
 
 /* ------------------------------- SKY ------------------------------- */
-const SKY_FRAG = '\
-uniform vec3 uTop; uniform vec3 uBot; uniform vec3 uSunDir; uniform vec3 uSunCol; uniform vec3 uMoonDir; uniform float uNight; uniform float uCloud; uniform float uTime; uniform vec3 uCloudCol;\n\
-varying vec3 vDir;\n\
-float sh(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }\n\
-float sn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(sh(i),sh(i+vec2(1.,0.)),f.x), mix(sh(i+vec2(0.,1.)),sh(i+vec2(1.,1.)),f.x), f.y); }\n\
-float fbm(vec2 p){ float a=0.5, s=0.0; for(int i=0;i<4;i++){ s+=a*sn(p); p*=2.03; a*=0.5; } return s; }\n\
-void main(){\n\
-  vec3 d = normalize(vDir); float h = clamp(d.y, 0.0, 1.0);\n\
-  vec3 col = mix(uBot, uTop, pow(h, 0.5));\n\
-  col = mix(uBot, col, smoothstep(-0.04, 0.12, d.y));\n\
-  float sd = max(dot(d, uSunDir), 0.0);\n\
-  col += uSunCol * (pow(sd, 1100.0) * 6.0 + pow(sd, 18.0) * 0.35 + pow(sd, 4.0) * 0.08);\n\
-  float md = max(dot(d, uMoonDir), 0.0); col += vec3(0.75,0.85,1.0) * pow(md, 1500.0) * 2.2 * uNight;\n\
-  vec2 cp = d.xz / (d.y + 0.22) * 1.1 + vec2(uTime*0.006, uTime*0.002);\n\
-  float cl = smoothstep(0.48, 0.82, fbm(cp)) * smoothstep(0.02, 0.2, d.y) * uCloud;\n\
-  vec3 cc = mix(uCloudCol, uCloudCol*vec3(1.0,0.95,0.9) + uSunCol*0.25*pow(sd,3.0), 1.0-uNight);\n\
-  col = mix(col, cc, cl*0.9);\n\
-  vec2 sp = floor(vec2(atan(d.z, d.x)*210.0, d.y*210.0)); float star = step(0.9975, sh(sp)) * uNight * smoothstep(0.08, 0.4, d.y) * (1.0 - cl);\n\
-  col += vec3(star);\n\
-  gl_FragColor = vec4(col, 1.0);\n\
-  #include <tonemapping_fragment>\n\
-  #include <encodings_fragment>\n\
-}';
+const SKY_FRAG = `
+uniform vec3 uAhead; uniform vec3 uTop; uniform vec3 uBot; uniform vec3 uSunDir; uniform vec3 uSunCol; uniform vec3 uMoonDir; uniform float uNight; uniform float uCloud; uniform float uTime; uniform vec3 uCloudCol;
+varying vec3 vDir;
+float sh(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
+float sn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(sh(i),sh(i+vec2(1.,0.)),f.x), mix(sh(i+vec2(0.,1.)),sh(i+vec2(1.,1.)),f.x), f.y); }
+float fbm(vec2 p){ float a=0.5, s=0.0; for(int i=0;i<4;i++){ s+=a*sn(p); p*=2.03; a*=0.5; } return s; }
+void main(){
+  vec3 d = normalize(vDir); float h = clamp(d.y, 0.0, 1.0);
+  vec3 col = mix(uBot, uTop, pow(h, 0.5));
+  col = mix(uBot, col, smoothstep(-0.04, 0.12, d.y));
+  float sd = max(dot(d, uSunDir), 0.0);
+  col += uSunCol * (pow(sd, 1100.0) * 6.0 + pow(sd, 18.0) * 0.35 + pow(sd, 4.0) * 0.08);
+  float md = max(dot(d, uMoonDir), 0.0); col += vec3(0.75,0.85,1.0) * pow(md, 1500.0) * 2.2 * uNight;
+  // Two low lobes: diffuse amber skyglow and a narrower bright horizon.
+  float forward = max(0., dot(d, uAhead));
+  float band = (d.y - .034);
+  float haze = exp(-band*band*58.) * pow(forward, 4.);
+  float core = exp(-band*band*460.) * pow(forward, 16.);
+  vec3 amber = (vec3(.205,.056,.012)*haze + vec3(.51,.198,.043)*core)*uNight;
+  col += amber;
+  vec2 cp = d.xz / (max(d.y,0.) + 0.22) * 1.1 + vec2(uTime*0.006, uTime*0.002);
+  float cl = smoothstep(0.48, 0.82, fbm(cp)) * smoothstep(0.02, 0.2, d.y) * uCloud;
+  vec3 cc = mix(uCloudCol, uCloudCol*vec3(1.0,0.95,0.9) + uSunCol*0.25*pow(sd,3.0), 1.0-uNight);
+  col = mix(col, cc + amber*.68, cl*.9);
+  vec2 sp = floor(vec2(atan(d.z, d.x)*210.0, d.y*210.0)); float star = step(0.9975, sh(sp)) * uNight * smoothstep(0.08, 0.4, d.y) * (1.0 - cl);
+  col += vec3(star);
+  gl_FragColor = vec4(col, 1.0);
+  #include <tonemapping_fragment>
+  #include <encodings_fragment>
+}`;
 
 function makeSky() {
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, fog: false,
     uniforms: {
+      uAhead: { value: new THREE.Vector3(0,0,1) },
       uTop: { value: new THREE.Color() }, uBot: { value: new THREE.Color() }, uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uSunCol: { value: new THREE.Color() },
       uMoonDir: { value: new THREE.Vector3(0, 1, 0) }, uNight: { value: 0 }, uCloud: { value: 0.5 }, uTime: { value: 0 }, uCloudCol: { value: new THREE.Color() }
     },
@@ -169,28 +177,31 @@ function applyTimeOfDay(w, hours, camPos) {
   _sd.set(Math.cos(ang) * 0.85, Math.sin(ang), 0.4).normalize();
   const elev = _sd.y, day = smoothstep(-0.1, 0.3, elev), tw = Math.exp(-Math.pow((elev - 0.03) / 0.17, 2));
   const harbor = map.id === 'harbor';
-  const dayTop = lin(P.dayTop), dayBot = lin(P.dayBot), nTop = lin(harbor?'#09132d':'#04081a'), nBot = lin(harbor?'#2b4b65':'#1c2d49'), tTop = lin(harbor?'#514a89':'#34346e'), tBot = lin(harbor?'#ff8e9c':'#ff8a55');
+  const dayTop = lin(P.dayTop), dayBot = lin(P.dayBot), nTop = lin('#04091c'), nBot = lin(harbor?'#24365a':'#1c2b4c'), tTop = lin(harbor?'#514a89':'#34346e'), tBot = lin(harbor?'#ff8e9c':'#ff8a55');
   const top = nTop.clone().lerp(dayTop, day).lerp(tTop, tw * 0.55);
   const bot = nBot.clone().lerp(dayBot, day).lerp(tBot, tw * 0.75);
   const su = w.sky.material.uniforms;
   su.uTop.value.copy(top); su.uBot.value.copy(bot); su.uSunDir.value.copy(_sd);
   const sunCol = lin('#fff3e0').lerp(lin('#ff8f45'), clamp(tw * 1.2, 0, 1)); su.uSunCol.value.copy(sunCol).multiplyScalar(smoothstep(-0.08, 0.05, elev));
-  su.uMoonDir.value.set(-_sd.x * 0.6, Math.max(0.35, -_sd.y), 0.5).normalize();
+  su.uMoonDir.value.set(-.55 - _sd.x * .6, Math.max(.35, -_sd.y), .42).normalize();
+  w.moon.position.copy(su.uMoonDir.value).multiplyScalar(300);
   su.uNight.value = 1 - day; su.uCloud.value = map.cloud;
-  su.uCloudCol.value.copy(lin('#ffffff')).multiplyScalar(0.25 + 0.75 * day).lerp(bot, 0.25);
+  su.uCloudCol.value.copy(lin('#253861')).lerp(lin('#ffffff'), day).lerp(bot, .25);
   w.sun.color.copy(sunCol); w.sun.intensity = map.sunI * smoothstep(-0.02, 0.38, elev);
   w.sunDir = _sd.clone();
   const night = 1 - day;
-  w.hemi.color.copy(top).lerp(lin('#ffffff'), 0.35).lerp(lin('#afbdd3'), night * 0.42);
-  w.hemi.groundColor.copy(lin(P.gA)).multiplyScalar(0.5).lerp(lin('#5e687e'), night * 0.42);
+  w.hemi.color.copy(top).lerp(lin('#ffffff'), 0.35).lerp(lin('#92acdf'), night * .8);
+  w.hemi.groundColor.copy(lin(P.gA)).multiplyScalar(0.5).lerp(lin('#414b67'), night * .84);
   w.hemi.intensity = lerp(harbor ? .80 : .72, map.ambI, day);
-  w.moon.intensity = 0.68 * night;
+  w.moon.intensity = .68 * night;
+  w.horizon.intensity = .46 * night;
+  if (w.environments) w.scene.environment = night > .5 ? w.environments.midnight : w.environments.day;
   if (w.roadMesh) w.roadMesh.material.emissiveIntensity = 0.26 * night * night;
   w.night = 1 - day; NIGHT.value = clamp((1 - day) * 1.15 - 0.08, 0, 1);
   w.scene.fog.color.copy(bot).multiplyScalar(0.92 + 0.08 * day);
   w.scene.fog.density = map.fog * (1 + night * 0.12 + tw * 0.2);
   w.exposure = lerp(1.55, 1.0, day) * (1 + tw * 0.1);
-  w.envScale = lerp(harbor?.39:.22, 1.0, day);
+  w.envScale = lerp(.86, 1.0, day);
   (w.envMats || []).forEach(function (m) { m.envMapIntensity = 0.4 * w.envScale; });
   CarMats.forEach(function (m) { if (m.userData.carEnv !== false) m.envMapIntensity = (m.userData.envBase || (m.userData.envBase = m.envMapIntensity)) * w.envScale; });
 }

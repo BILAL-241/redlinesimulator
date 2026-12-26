@@ -8,11 +8,16 @@ const TEST_GARAGE = window.TEST_GARAGE_PREVIEW === true && new URLSearchParams(w
 const START_CREDITS = TEST_GARAGE ? 10_000_000 : 12_000;
 const SAVE_KEY = TEST_GARAGE ? 'rg2_test_garage_save' : 'rg2_save';
 const SETTINGS_KEY = TEST_GARAGE ? 'rg2_test_garage_settings' : 'rg2_settings';
-const settings = Object.assign({ quality: 'auto', sound: true, units: 'kmh', camera: 0, daySpeed: 1, traffic: 1, handling: 'arcade' }, store.get(SETTINGS_KEY, {}));
+const settings = Object.assign({ quality: 'auto', sound: true, units: 'kmh', camera: 0, midnight: true, daySpeed: 1, traffic: 1, handling: 'arcade' }, store.get(SETTINGS_KEY, {}));
 if (settings.handling !== 'weighted') settings.handling = 'arcade';
 function saveSettings() { store.set(SETTINGS_KEY, settings); }
 
 const SAVE = { v: 2, money: START_CREDITS, current: STARTER_CAR, owned: {}, driver: defaultDriver(), map: 0, stats: { km: 0, wins: 0, races: 0, earned: 0, drift: 0, topKmh: 0 }, best: {}, trapsDone: {}, clock: {}, pos: null };
+
+function mapClock(map) {
+  if (settings.midnight) return 0;
+  return SAVE.clock[map.id] !== undefined ? SAVE.clock[map.id] : map.start;
+}
 
 function clampIdx(v, len, def) { v = Math.floor(Number(v)); return (isFinite(v) && v >= 0 && v < len) ? v : def; }
 
