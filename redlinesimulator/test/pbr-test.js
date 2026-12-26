@@ -34,10 +34,20 @@ vm.runInContext(`
     const [base, secondary, windowMesh, trim] = imported.userData.api.body.children[0].children;
     Garage.mods = mods; Garage.car = imported;
     base.material.roughness = 1;
+    secondary.material.clearcoatRoughness = .6;
+    secondary.material.clearcoat = 0;
     Garage.setPaintLive();
     for (const m of [mats.paint, base.material, secondary.material]) {
       assert.equal(m.roughness, .38); assert.equal(m.metalness, finish.metal);
       assert.equal(m.clearcoat, finish.clear);
+      assert(m.clearcoat > 0);
+      assert.equal(m.clearcoatRoughness, 0);
+      const shader = { ...THREE.ShaderLib.physical, uniforms: {} };
+      m.onBeforeCompile(shader);
+      assert(shader.fragmentShader.includes('clearcoatNormal = normalize(geometryNormal'));
+      assert(shader.fragmentShader.includes('textureCube(uCoatStreet'));
+      assert(shader.vertexShader.includes('vPanel = position'));
+      assert(!shader.fragmentShader.includes('}#define'));
     }
     for (const m of [mats.glass, windowMesh.material, mats.head, mats.tail]) {
       assert.equal(m.roughness, .04); assert.equal(m.metalness, 0);

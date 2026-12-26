@@ -128,7 +128,7 @@ const CarModels = {
 
     const fin = FINISHES[prof.finish], hex = prof.customPaint || PAINTS[prof.paint][1];
     const paint1 = carPaint(hex, fin);
-    const paint2 = carPaint('#' + new THREE.Color(hex).multiplyScalar(0.55).getHexString(), fin);
+    const paint2 = carPaint(secondaryPaintHex(hex), fin);
     const glass = carGlass(prof);
     const rim = regMat(new THREE.MeshStandardMaterial({ color: lin(WHEEL_COLORS[prof.wheelColor][1]), roughness: 0.22, metalness: 0.92, envMapIntensity: 1.3 }));
     const head = regMat(new THREE.MeshStandardMaterial({ color: lin('#fff6e0'), emissive: lin('#fff1d0'), emissiveIntensity: 1.2, ...GLASS_PBR }));
@@ -169,7 +169,7 @@ const CarModels = {
     }
 
     const api = {
-      body: body, bodyMat: paint1, tailMat: tail, glow: glow, wheels: [], tailBase: 0.9,
+      body: body, bodyMat: paint1, secondaryPaint: paint2, tailMat: tail, glow: glow, wheels: [], tailBase: 0.9,
       dims: { L: T.L, W: T.W, roof: T.H, wheelR: sh.R, belt: T.H * 0.7, wb: T.L * 0.6 },
       // wheels and steering are not animated on the 3D models yet
       setSteer: function () {}, roll: function () {},

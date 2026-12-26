@@ -332,12 +332,92 @@ function buildWheelParts(style, R, w, low, caliperHex, allTerrain) {
 /* ------------------------- materials ------------------------- */
 const CarMats = new Set();
 function regMat(m) { CarMats.add(m); return m; }
-function carPaint(hex, fin) {
-  return regMat(new THREE.MeshPhysicalMaterial({
-    color: lin(hex), metalness: fin.metal, roughness: PAINT_ROUGHNESS,
-    clearcoat: fin.clear, clearcoatRoughness: 0.04, envMapIntensity: 0.9
-  }));
+// The base pigment keeps its original roughness. Beads bend only the outer
+// dielectric coat, leaving metallic flakes and diffuse paint undisturbed.
+const coatStreet = { value: null }, coatStrength = { value: 0 };
+
+function wetPaintShader(sh) {
+  sh.uniforms.uCoatStreet = coatStreet;
+  sh.uniforms.uCoatStrength = coatStrength;
+  sh.vertexShader = 'varying vec3 vPanel; varying vec3 vPanelN;\n' + sh.vertexShader
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+      vPanel = position * vec3(length(modelMatrix[0].xyz),length(modelMatrix[1].xyz),length(modelMatrix[2].xyz));
+      vPanelN = normal;`);
+  sh.fragmentShader = `
+    varying vec3 vPanel;
+    varying vec3 vPanelN;
+    uniform samplerCube uCoatStreet;
+    uniform float uCoatStrength;
+
+    // Jittered spherical caps: xy is the local slope, z the coverage.
+    vec3 coatDrops(vec2 p, float pixel) {
+      vec2 id = floor(p);
+      vec3 h = fract(id.xyx * vec3(.1031,.11369,.13787));
+      h += dot(h,h.yzx+19.19);
+      vec3 seed = fract((h.xxy+h.yzz)*h.zyx);
+      float radius = .075 + .20*seed.z*seed.z;
+      vec2 delta = fract(p) - (.30 + .40*seed.xy);
+      float r = length(delta);
+      float aa = max(.008,pixel*.48);
+      float mask = (1.-smoothstep(radius-aa,radius+aa,r)) * smoothstep(.035,.31,seed.z);
+      return vec3(delta/max(radius,r) * mask, mask);
+    }
+  ` + sh.fragmentShader
+    .replace('#include <clearcoat_normal_fragment_maps>', `#include <clearcoat_normal_fragment_maps>
+      #ifdef CLEARCOAT
+        // Project on the dominant panel plane, including UV-less lofted cars.
+        vec3 nPanel = abs(normalize(vPanelN));
+        vec2 beadUV = (nPanel.y > max(nPanel.x,nPanel.z) ? vPanel.xz :
+          (nPanel.x > nPanel.z ? vPanel.zy : vPanel.xy)) * 24.;
+        vec2 uvX = dFdx(beadUV), uvY = dFdy(beadUV);
+        vec3 dpX = -dFdx(vViewPosition), dpY = -dFdy(vViewPosition);
+        float pixel = max(length(uvX),length(uvY));
+        float visible = (1.-smoothstep(.20,.64,pixel)) * (1.-smoothstep(10.,23.,vViewPosition.z));
+        float bead = 0.;
+        if (visible > .001) {
+          vec3 cap = coatDrops(beadUV,pixel);
+          if (pixel < .2) {
+            vec3 small = coatDrops(beadUV*2.67+7.3,pixel*2.67);
+            cap += small*(1.-cap.z)*(1.-smoothstep(.06,.20,pixel));
+          }
+          cap *= visible * (.61+.39*nPanel.y);
+          vec3 qx = cross(dpY,geometryNormal), qy = cross(geometryNormal,dpX);
+          vec3 t = qx*uvX.x + qy*uvY.x;
+          vec3 b = qx*uvX.y + qy*uvY.y;
+          float norm = inversesqrt(max(1.e-12,max(dot(t,t),dot(b,b))));
+          clearcoatNormal = normalize(geometryNormal + (t*cap.x+b*cap.y)*norm*1.32);
+          bead = cap.z;
+        }
+      #endif`)
+    .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
+      #if defined(CLEARCOAT) && defined(RE_IndirectSpecular)
+        // Keep Three's antialiasing floor for direct GGX highlights, but
+        // sample the unfiltered street for sharp reflections on smooth paint.
+        vec3 ray = reflect(-geometry.viewDir,geometry.clearcoatNormal);
+        vec3 worldRay = inverseTransformDirection(ray,viewMatrix);
+        float nearby = 1.-smoothstep(9.,32.,length(vViewPosition));
+        float local = uCoatStrength*nearby;
+        if (local > .001) {
+          vec3 street = textureCube(uCoatStreet,worldRay).rgb;
+          clearcoatRadiance = mix(clearcoatRadiance, street*1.65, local*.85);
+        }
+        clearcoatRadiance *= 1.38 + bead*.9;
+      #endif`);
 }
+
+function secondaryPaintHex(hex) {
+  return '#' + new THREE.Color(hex).multiplyScalar(.55).getHexString();
+}
+
+function carPaint(hex, fin) {
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: lin(hex), metalness: fin.metal, roughness: PAINT_ROUGHNESS,
+    clearcoat: fin.clear, clearcoatRoughness: 0, envMapIntensity: 0.9
+  });
+  mat.onBeforeCompile = wetPaintShader;
+  return regMat(mat);
+}
+
 function carGlass(prof) {
   return regMat(new THREE.MeshPhysicalMaterial({
     ...GLASS_PBR, color: lin('#06090d'), transparent: true,

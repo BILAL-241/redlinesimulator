@@ -112,8 +112,76 @@ function makeEnvTexture(renderer, topHex, botHex, boost) {
   sc.traverse(function (o) { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
   return rt.texture;
 }
-// Pre-filter the two skies once. The moving amber highlight comes from the
-// directional horizon light, so steering never triggers a cubemap capture.
+// Refresh one cube face at a time. Share the street capture across nearby
+// cars, keeping the existing sky and showroom maps as the fallback.
+function makePaintProbe(W) {
+  let target, cube, face = 0, age = 0, filled = 0;
+  const origin = new THREE.Vector3(), skyPos = new THREE.Vector3(), hidden = [];
+  function hide(o) { if (o && o.visible) { hidden.push(o); o.visible = false; } }
+  function render(renderer, focus, dt) {
+    const q = W.quality;
+    if (!q) {
+      if (target) { target.dispose(); target = cube = null; }
+      clear(); filled = 0; return;
+    }
+    const size = q === 2 ? 256 : 128;
+    if (!target || target.width !== size) {
+      if (target) target.dispose();
+      target = new THREE.WebGLCubeRenderTarget(size, {
+        generateMipmaps:false, minFilter:THREE.LinearFilter, magFilter:THREE.LinearFilter
+      });
+      cube = new THREE.CubeCamera(.2,7000,target);
+      face = filled = 0;
+    }
+    if (Math.hypot(focus.x-origin.x, focus.z-origin.z) > 35) filled = 0;
+    age += dt;
+    if (filled < 6 || age >= (q === 2 ? .016 : .032)) {
+      age = 0;
+      origin.set(focus.x,focus.y+1.23,focus.z);
+      cube.position.copy(origin); cube.updateMatrixWorld(true);
+      const previous = renderer.getRenderTarget(), tone = renderer.toneMapping;
+      const shadows = renderer.shadowMap.autoUpdate;
+      const mirror = W.roadMirror.uniforms.uMirrorGain, previousGain = mirror.value;
+      skyPos.copy(W.sky.position);
+      try {
+        // Don't sample the current target or reflect the car in itself.
+        hide(W.weather.group); hide(GL.camera);
+        // The asphalt still belongs in the probe, but its planar image was
+        // projected for the driving camera, not a cubemap face.
+        mirror.value = 0;
+        for (const o of W.scene.children) {
+          if (!o.visible) continue;
+          if (o.userData.api || o.isPoints || o.isSprite) hide(o);
+          else if (o.userData.cx !== undefined &&
+            Math.hypot(o.userData.cx-origin.x,o.userData.cz-origin.z)>470) hide(o);
+        }
+        W.sky.position.copy(origin);
+        renderer.shadowMap.autoUpdate = false;
+        renderer.toneMapping = THREE.NoToneMapping;
+        renderer.setRenderTarget(target,face);
+        if (!renderer.autoClear) renderer.clear();
+        renderer.render(W.scene,cube.children[face]);
+        face = (face+1)%6; filled = Math.min(6,filled+1);
+      } finally {
+        renderer.setRenderTarget(previous);
+        renderer.shadowMap.autoUpdate = shadows;
+        renderer.toneMapping = tone;
+        mirror.value = previousGain;
+        W.sky.position.copy(skyPos);
+        for (const o of hidden) o.visible = true;
+        hidden.length = 0;
+      }
+    }
+    if (filled === 6) {
+      coatStreet.value = target.texture;
+      coatStrength.value = 1;
+    }
+  }
+  function clear() { coatStreet.value = null; coatStrength.value = 0; }
+  return {render,clear,dispose(){clear(); if (target) target.dispose();}};
+}
+
+// Pre-filter both skies once for base paint and the low-quality fallback.
 function makeWorldEnvironments(renderer) {
   return { day: makeWorldEnv(renderer, false), midnight: makeWorldEnv(renderer, true) };
 }
@@ -535,8 +603,14 @@ const Garage = {
   },
   setPaintLive: function () {
     if (!this.car || !this.mods) return;
-    const hex = this.mods.customPaint || PAINTS[this.mods.paint][1], f = FINISHES[this.mods.finish], m = this.car.userData.api.bodyMat;
-    m.color.copy(lin(hex)); m.metalness = f.metal; m.roughness = PAINT_ROUGHNESS; m.clearcoat = f.clear;
+    const hex = this.mods.customPaint || PAINTS[this.mods.paint][1], f = FINISHES[this.mods.finish];
+    const api = this.car.userData.api;
+    for (const m of [api.bodyMat,api.secondaryPaint]) {
+      if (!m) continue;
+      m.color.copy(lin(m === api.secondaryPaint ? secondaryPaintHex(hex) : hex));
+      m.metalness = f.metal; m.roughness = PAINT_ROUGHNESS;
+      m.clearcoat = f.clear; m.clearcoatRoughness = 0;
+    }
   },
   update: function (dt) {
     const o = this.o, cam = this.camera; this.idle += dt;

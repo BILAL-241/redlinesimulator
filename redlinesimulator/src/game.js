@@ -89,7 +89,7 @@ const Game = {
     this.missionReset(); Net.leaveWorld();
     if (this.player && this.player.mesh) { this.player.mesh.parent && this.player.mesh.parent.remove(this.player.mesh); }
     this.clearRivals(); this.clearTraffic();
-    if (this.W) { this.smoke.clear(); this.spark.clear(); this.flame.clear(); this.W.dispose(); this.W = null; }
+    if (this.W) { this.smoke.clear(); this.spark.clear(); this.flame.clear(); this.W.paintProbe.dispose(); this.W.dispose(); this.W = null; }
     this.player = null; this.mapIdx = -1; this.wp = null; this.nearEv = null;
   },
   start: function () { // from menu: continue where we left off
@@ -112,6 +112,7 @@ const Game = {
     const map = MAPS[idx], q = qualityLevel();
     this.W = buildWorld(idx, q); this.mapIdx = idx; this.miniT = 0; const W = this.W;
     this.onFoot = false; this.walk = null; this.parked = []; this.chasers = []; this.cops = []; this.peds = []; this.wanted = 0; this.lostT = 0;
+    W.paintProbe = makePaintProbe(W);
     W.weather = makeStreetWeather(W,this.smoke.mat.uniforms.map.value);
     W.environments = this.worldEnv; [this.smoke.points, this.spark.points, this.flame.points].forEach(function (p) { W.scene.add(p); });
     this.hours = mapClock(map); this.todT = 0;
@@ -587,10 +588,11 @@ const Game = {
     if(active) this.player.mesh.traverse(o => { if(o.isMesh && o.visible && o.name !== 'contact-shadow'){hidden.push(o);o.visible=false;} });
     try {
       const focus = this.onFoot ? this.walk : this.player;
+      W.paintProbe.render(GL.renderer,focus,dt);
       W.roadMirror.render(GL.renderer, GL.camera, focus, dt);
       glRender(W.scene, GL.camera, W.exposure);
     }
-    finally { for (const mesh of hidden) mesh.visible = true; }
+    finally { W.paintProbe.clear(); for (const mesh of hidden) mesh.visible = true; }
   },
 
   /* ---------------------------- HUD ---------------------------- */

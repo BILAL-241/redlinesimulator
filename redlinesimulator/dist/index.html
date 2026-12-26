@@ -756,14 +756,14 @@ const PAINTS = [
   ['Pearl White', '#f3f1ec'], ['Silver', '#b8bcc4'], ['Graphite', '#3a3e46'], ['Onyx', '#0d0e11'],
   ['Mulberry Wine', '#663451'], ['Flamingo Coral', '#ed6254'], ['Seafoam', '#9cdece']
 ];
-// The base paint stays consistent. Finish options control flakes and clearcoat.
+// Wet surfaces retain a reflective outer film, even over matte pigment.
 const PAINT_ROUGHNESS = 0.38;
 const GLASS_PBR = Object.freeze({ roughness: 0.04, metalness: 0 });
 const FINISHES = [
   { id: 'gloss',    name: 'Gloss',    metal: 0.25, clear: 1.0 },
-  { id: 'matte',    name: 'Matte',    metal: 0.05, clear: 0.0 },
-  { id: 'metallic', name: 'Metallic', metal: 0.85, clear: 0.8 },
-  { id: 'satin',    name: 'Satin',    metal: 0.4,  clear: 0.3 }
+  { id: 'matte',    name: 'Matte',    metal: 0.05, clear: 0.58 },
+  { id: 'metallic', name: 'Metallic', metal: 0.85, clear: 0.96 },
+  { id: 'satin',    name: 'Satin',    metal: 0.4,  clear: 0.78 }
 ];
 const WHEEL_STYLES = ['Five Spoke', 'Mesh', 'Turbine', 'Disc', 'Split Spoke'];
 const WHEEL_COLORS = [['Chrome','#d4d8de'], ['Black','#15161a'], ['Gold','#d9a82e'], ['Bronze','#8b5a2b'], ['White','#f3f3f3'], ['Red','#d9202b'], ['Blue','#2a5bd7']];
@@ -1360,12 +1360,92 @@ function buildWheelParts(style, R, w, low, caliperHex, allTerrain) {
 /* ------------------------- materials ------------------------- */
 const CarMats = new Set();
 function regMat(m) { CarMats.add(m); return m; }
-function carPaint(hex, fin) {
-  return regMat(new THREE.MeshPhysicalMaterial({
-    color: lin(hex), metalness: fin.metal, roughness: PAINT_ROUGHNESS,
-    clearcoat: fin.clear, clearcoatRoughness: 0.04, envMapIntensity: 0.9
-  }));
+// The base pigment keeps its original roughness. Beads bend only the outer
+// dielectric coat, leaving metallic flakes and diffuse paint undisturbed.
+const coatStreet = { value: null }, coatStrength = { value: 0 };
+
+function wetPaintShader(sh) {
+  sh.uniforms.uCoatStreet = coatStreet;
+  sh.uniforms.uCoatStrength = coatStrength;
+  sh.vertexShader = 'varying vec3 vPanel; varying vec3 vPanelN;\n' + sh.vertexShader
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+      vPanel = position * vec3(length(modelMatrix[0].xyz),length(modelMatrix[1].xyz),length(modelMatrix[2].xyz));
+      vPanelN = normal;`);
+  sh.fragmentShader = `
+    varying vec3 vPanel;
+    varying vec3 vPanelN;
+    uniform samplerCube uCoatStreet;
+    uniform float uCoatStrength;
+
+    // Jittered spherical caps: xy is the local slope, z the coverage.
+    vec3 coatDrops(vec2 p, float pixel) {
+      vec2 id = floor(p);
+      vec3 h = fract(id.xyx * vec3(.1031,.11369,.13787));
+      h += dot(h,h.yzx+19.19);
+      vec3 seed = fract((h.xxy+h.yzz)*h.zyx);
+      float radius = .075 + .20*seed.z*seed.z;
+      vec2 delta = fract(p) - (.30 + .40*seed.xy);
+      float r = length(delta);
+      float aa = max(.008,pixel*.48);
+      float mask = (1.-smoothstep(radius-aa,radius+aa,r)) * smoothstep(.035,.31,seed.z);
+      return vec3(delta/max(radius,r) * mask, mask);
+    }
+  ` + sh.fragmentShader
+    .replace('#include <clearcoat_normal_fragment_maps>', `#include <clearcoat_normal_fragment_maps>
+      #ifdef CLEARCOAT
+        // Project on the dominant panel plane, including UV-less lofted cars.
+        vec3 nPanel = abs(normalize(vPanelN));
+        vec2 beadUV = (nPanel.y > max(nPanel.x,nPanel.z) ? vPanel.xz :
+          (nPanel.x > nPanel.z ? vPanel.zy : vPanel.xy)) * 24.;
+        vec2 uvX = dFdx(beadUV), uvY = dFdy(beadUV);
+        vec3 dpX = -dFdx(vViewPosition), dpY = -dFdy(vViewPosition);
+        float pixel = max(length(uvX),length(uvY));
+        float visible = (1.-smoothstep(.20,.64,pixel)) * (1.-smoothstep(10.,23.,vViewPosition.z));
+        float bead = 0.;
+        if (visible > .001) {
+          vec3 cap = coatDrops(beadUV,pixel);
+          if (pixel < .2) {
+            vec3 small = coatDrops(beadUV*2.67+7.3,pixel*2.67);
+            cap += small*(1.-cap.z)*(1.-smoothstep(.06,.20,pixel));
+          }
+          cap *= visible * (.61+.39*nPanel.y);
+          vec3 qx = cross(dpY,geometryNormal), qy = cross(geometryNormal,dpX);
+          vec3 t = qx*uvX.x + qy*uvY.x;
+          vec3 b = qx*uvX.y + qy*uvY.y;
+          float norm = inversesqrt(max(1.e-12,max(dot(t,t),dot(b,b))));
+          clearcoatNormal = normalize(geometryNormal + (t*cap.x+b*cap.y)*norm*1.32);
+          bead = cap.z;
+        }
+      #endif`)
+    .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
+      #if defined(CLEARCOAT) && defined(RE_IndirectSpecular)
+        // Keep Three's antialiasing floor for direct GGX highlights, but
+        // sample the unfiltered street for sharp reflections on smooth paint.
+        vec3 ray = reflect(-geometry.viewDir,geometry.clearcoatNormal);
+        vec3 worldRay = inverseTransformDirection(ray,viewMatrix);
+        float nearby = 1.-smoothstep(9.,32.,length(vViewPosition));
+        float local = uCoatStrength*nearby;
+        if (local > .001) {
+          vec3 street = textureCube(uCoatStreet,worldRay).rgb;
+          clearcoatRadiance = mix(clearcoatRadiance, street*1.65, local*.85);
+        }
+        clearcoatRadiance *= 1.38 + bead*.9;
+      #endif`);
 }
+
+function secondaryPaintHex(hex) {
+  return '#' + new THREE.Color(hex).multiplyScalar(.55).getHexString();
+}
+
+function carPaint(hex, fin) {
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: lin(hex), metalness: fin.metal, roughness: PAINT_ROUGHNESS,
+    clearcoat: fin.clear, clearcoatRoughness: 0, envMapIntensity: 0.9
+  });
+  mat.onBeforeCompile = wetPaintShader;
+  return regMat(mat);
+}
+
 function carGlass(prof) {
   return regMat(new THREE.MeshPhysicalMaterial({
     ...GLASS_PBR, color: lin('#06090d'), transparent: true,
@@ -2233,7 +2313,7 @@ const CarModels = {
 
     const fin = FINISHES[prof.finish], hex = prof.customPaint || PAINTS[prof.paint][1];
     const paint1 = carPaint(hex, fin);
-    const paint2 = carPaint('#' + new THREE.Color(hex).multiplyScalar(0.55).getHexString(), fin);
+    const paint2 = carPaint(secondaryPaintHex(hex), fin);
     const glass = carGlass(prof);
     const rim = regMat(new THREE.MeshStandardMaterial({ color: lin(WHEEL_COLORS[prof.wheelColor][1]), roughness: 0.22, metalness: 0.92, envMapIntensity: 1.3 }));
     const head = regMat(new THREE.MeshStandardMaterial({ color: lin('#fff6e0'), emissive: lin('#fff1d0'), emissiveIntensity: 1.2, ...GLASS_PBR }));
@@ -2274,7 +2354,7 @@ const CarModels = {
     }
 
     const api = {
-      body: body, bodyMat: paint1, tailMat: tail, glow: glow, wheels: [], tailBase: 0.9,
+      body: body, bodyMat: paint1, secondaryPaint: paint2, tailMat: tail, glow: glow, wheels: [], tailBase: 0.9,
       dims: { L: T.L, W: T.W, roof: T.H, wheelR: sh.R, belt: T.H * 0.7, wb: T.L * 0.6 },
       // wheels and steering are not animated on the 3D models yet
       setSteer: function () {}, roll: function () {},
@@ -4131,8 +4211,76 @@ function makeEnvTexture(renderer, topHex, botHex, boost) {
   sc.traverse(function (o) { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
   return rt.texture;
 }
-// Pre-filter the two skies once. The moving amber highlight comes from the
-// directional horizon light, so steering never triggers a cubemap capture.
+// Refresh one cube face at a time. Share the street capture across nearby
+// cars, keeping the existing sky and showroom maps as the fallback.
+function makePaintProbe(W) {
+  let target, cube, face = 0, age = 0, filled = 0;
+  const origin = new THREE.Vector3(), skyPos = new THREE.Vector3(), hidden = [];
+  function hide(o) { if (o && o.visible) { hidden.push(o); o.visible = false; } }
+  function render(renderer, focus, dt) {
+    const q = W.quality;
+    if (!q) {
+      if (target) { target.dispose(); target = cube = null; }
+      clear(); filled = 0; return;
+    }
+    const size = q === 2 ? 256 : 128;
+    if (!target || target.width !== size) {
+      if (target) target.dispose();
+      target = new THREE.WebGLCubeRenderTarget(size, {
+        generateMipmaps:false, minFilter:THREE.LinearFilter, magFilter:THREE.LinearFilter
+      });
+      cube = new THREE.CubeCamera(.2,7000,target);
+      face = filled = 0;
+    }
+    if (Math.hypot(focus.x-origin.x, focus.z-origin.z) > 35) filled = 0;
+    age += dt;
+    if (filled < 6 || age >= (q === 2 ? .016 : .032)) {
+      age = 0;
+      origin.set(focus.x,focus.y+1.23,focus.z);
+      cube.position.copy(origin); cube.updateMatrixWorld(true);
+      const previous = renderer.getRenderTarget(), tone = renderer.toneMapping;
+      const shadows = renderer.shadowMap.autoUpdate;
+      const mirror = W.roadMirror.uniforms.uMirrorGain, previousGain = mirror.value;
+      skyPos.copy(W.sky.position);
+      try {
+        // Don't sample the current target or reflect the car in itself.
+        hide(W.weather.group); hide(GL.camera);
+        // The asphalt still belongs in the probe, but its planar image was
+        // projected for the driving camera, not a cubemap face.
+        mirror.value = 0;
+        for (const o of W.scene.children) {
+          if (!o.visible) continue;
+          if (o.userData.api || o.isPoints || o.isSprite) hide(o);
+          else if (o.userData.cx !== undefined &&
+            Math.hypot(o.userData.cx-origin.x,o.userData.cz-origin.z)>470) hide(o);
+        }
+        W.sky.position.copy(origin);
+        renderer.shadowMap.autoUpdate = false;
+        renderer.toneMapping = THREE.NoToneMapping;
+        renderer.setRenderTarget(target,face);
+        if (!renderer.autoClear) renderer.clear();
+        renderer.render(W.scene,cube.children[face]);
+        face = (face+1)%6; filled = Math.min(6,filled+1);
+      } finally {
+        renderer.setRenderTarget(previous);
+        renderer.shadowMap.autoUpdate = shadows;
+        renderer.toneMapping = tone;
+        mirror.value = previousGain;
+        W.sky.position.copy(skyPos);
+        for (const o of hidden) o.visible = true;
+        hidden.length = 0;
+      }
+    }
+    if (filled === 6) {
+      coatStreet.value = target.texture;
+      coatStrength.value = 1;
+    }
+  }
+  function clear() { coatStreet.value = null; coatStrength.value = 0; }
+  return {render,clear,dispose(){clear(); if (target) target.dispose();}};
+}
+
+// Pre-filter both skies once for base paint and the low-quality fallback.
 function makeWorldEnvironments(renderer) {
   return { day: makeWorldEnv(renderer, false), midnight: makeWorldEnv(renderer, true) };
 }
@@ -4554,8 +4702,14 @@ const Garage = {
   },
   setPaintLive: function () {
     if (!this.car || !this.mods) return;
-    const hex = this.mods.customPaint || PAINTS[this.mods.paint][1], f = FINISHES[this.mods.finish], m = this.car.userData.api.bodyMat;
-    m.color.copy(lin(hex)); m.metalness = f.metal; m.roughness = PAINT_ROUGHNESS; m.clearcoat = f.clear;
+    const hex = this.mods.customPaint || PAINTS[this.mods.paint][1], f = FINISHES[this.mods.finish];
+    const api = this.car.userData.api;
+    for (const m of [api.bodyMat,api.secondaryPaint]) {
+      if (!m) continue;
+      m.color.copy(lin(m === api.secondaryPaint ? secondaryPaintHex(hex) : hex));
+      m.metalness = f.metal; m.roughness = PAINT_ROUGHNESS;
+      m.clearcoat = f.clear; m.clearcoatRoughness = 0;
+    }
   },
   update: function (dt) {
     const o = this.o, cam = this.camera; this.idle += dt;
@@ -5555,7 +5709,7 @@ const Game = {
     this.missionReset(); Net.leaveWorld();
     if (this.player && this.player.mesh) { this.player.mesh.parent && this.player.mesh.parent.remove(this.player.mesh); }
     this.clearRivals(); this.clearTraffic();
-    if (this.W) { this.smoke.clear(); this.spark.clear(); this.flame.clear(); this.W.dispose(); this.W = null; }
+    if (this.W) { this.smoke.clear(); this.spark.clear(); this.flame.clear(); this.W.paintProbe.dispose(); this.W.dispose(); this.W = null; }
     this.player = null; this.mapIdx = -1; this.wp = null; this.nearEv = null;
   },
   start: function () { // from menu: continue where we left off
@@ -5578,6 +5732,7 @@ const Game = {
     const map = MAPS[idx], q = qualityLevel();
     this.W = buildWorld(idx, q); this.mapIdx = idx; this.miniT = 0; const W = this.W;
     this.onFoot = false; this.walk = null; this.parked = []; this.chasers = []; this.cops = []; this.peds = []; this.wanted = 0; this.lostT = 0;
+    W.paintProbe = makePaintProbe(W);
     W.weather = makeStreetWeather(W,this.smoke.mat.uniforms.map.value);
     W.environments = this.worldEnv; [this.smoke.points, this.spark.points, this.flame.points].forEach(function (p) { W.scene.add(p); });
     this.hours = mapClock(map); this.todT = 0;
@@ -6053,10 +6208,11 @@ const Game = {
     if(active) this.player.mesh.traverse(o => { if(o.isMesh && o.visible && o.name !== 'contact-shadow'){hidden.push(o);o.visible=false;} });
     try {
       const focus = this.onFoot ? this.walk : this.player;
+      W.paintProbe.render(GL.renderer,focus,dt);
       W.roadMirror.render(GL.renderer, GL.camera, focus, dt);
       glRender(W.scene, GL.camera, W.exposure);
     }
-    finally { for (const mesh of hidden) mesh.visible = true; }
+    finally { W.paintProbe.clear(); for (const mesh of hidden) mesh.visible = true; }
   },
 
   /* ---------------------------- HUD ---------------------------- */
