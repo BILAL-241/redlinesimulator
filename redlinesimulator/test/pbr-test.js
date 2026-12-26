@@ -66,14 +66,19 @@ vm.runInContext(`
   assert(road.fragmentShader.includes('dFdx( vDetailUV.st )'));
   const shared = propMat('wall').normalMap;
   assert(shared && !propMat('std').normalMap);
-  for (const kind of ['building','marketFront','coastalBuilding']) {
+  for (const kind of ['building','marketFront','coastalBuilding','divideBarn']) {
     const sh = { ...THREE.ShaderLib.standard, uniforms: {} };
     const mat = propMat(kind, shared);
     assert.equal(mat.normalMap, shared);
     mat.onBeforeCompile(sh);
+    assert(sh.vertexShader.includes('dot(mvPosition.xyz, normalize(across))'));
+    assert(sh.fragmentShader.includes('interior = roomInterior(roomUV, floor(roomGrid)'));
+    assert(sh.fragmentShader.includes('totalEmissiveRadiance *= mix'));
+    assert(!sh.fragmentShader.includes('}#define'));
+    assert.equal(sh.uniforms.uNight, NIGHT);
     assert(sh.fragmentShader.includes('mix(normal, smoothNormal,'));
     assert(sh.fragmentShader.includes('mix(roughnessFactor, 0.04,'));
     assert(sh.fragmentShader.includes('mix(metalnessFactor, 0.00,'));
   }
 `, ctx);
-console.log('PBR paint, garage, imported materials, lenses, seamless normal maps and window shaders OK');
+console.log('PBR paint, garage, imported materials, lenses, seamless normal maps and interior window shaders OK');

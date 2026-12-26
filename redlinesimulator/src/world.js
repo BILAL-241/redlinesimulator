@@ -501,10 +501,11 @@ function coastalFacade(mat) {
         float cfLit = 0.;
         float cfRail = 1.;
         float cfGlazedFace = 0.;
+        vec2 cfGrid = vec2(0.);
         vec3 cfTrim = mix(vec3(.62,.70,.75),clamp(diffuseColor.rgb*1.45,0.,1.),.39);
         if (vCFstyle.y < .5 && cfFace.y < .5) {
           float cfU = cfFace.x > cfFace.z ? vCFp.z : vCFp.x;
-          vec2 cfGrid = vec2(cfU/(2.50+vCFstyle.x*.62), vCFp.y/(3.15+vCFstyle.x*.44));
+          cfGrid = vec2(cfU/(2.50+vCFstyle.x*.62), vCFp.y/(3.15+vCFstyle.x*.44));
           vec2 cfUV = fract(cfGrid);
           float cfFade = 1.-smoothstep(.095,.4,max(fwidth(cfGrid.x),fwidth(cfGrid.y)));
           float cfVertical = cfLine(cfUV.x,.018,.018);
@@ -523,6 +524,7 @@ function coastalFacade(mat) {
         } else if (vCFstyle.y > 1.5) diffuseColor.rgb = cfTrim * .37;
         else diffuseColor.rgb = cfTrim * (cfFace.y > .5 ? .69 : .97);`)
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance += mix(vec3(.84,.55,.31),vec3(.42,.67,.80),step(.57,vCFstyle.x)) * cfLit * uNight * .49;');
+    mapInteriors(sh, 'cfGlazedFace', 'cfGrid', 'vec2(.964,.902)', 'vec2(1.26,1.04)');
     glazeWindows(sh, 'cfGlazedFace');
   };
 }
@@ -535,6 +537,106 @@ function fixtureMat(neon) {
       '#include <emissivemap_fragment>\n totalEmissiveRadiance += diffuseColor.rgb; diffuseColor.rgb *= .08;');
   };
   return mat;
+}
+
+// Cast the eye ray through the pane into a unit room. No room meshes, textures
+// or per-window uniforms: the window cell and instance determine the decor.
+const ROOM_GLSL = `
+varying vec4 vRoomRay;
+
+float roomRect(vec2 p, vec2 center, vec2 halfSize) {
+  vec2 d = abs(p - center) - halfSize;
+  return 1. - smoothstep(-.008, .008, max(d.x, d.y));
+}
+
+vec3 roomInterior(vec2 pane, vec2 cell, vec2 depthRatio) {
+  float seed = fract(dot(cell, vec2(.75487766, .56984029)) + vRoomRay.w);
+  vec2 slope = vRoomRay.xy * depthRatio / max(vRoomRay.z, .001);
+  // Distance in normalized room depths to the first side, floor, ceiling or back.
+  vec2 edge = mix(pane, 1. - pane, step(vec2(0.), slope));
+  vec2 t = edge / max(abs(slope), vec2(.00001));
+  float depth = min(1., min(t.x, t.y));
+  vec2 hit = pane + slope * depth;
+  vec3 plaster = mix(vec3(.94,.76,.54), vec3(.52,.72,.86), smoothstep(.24,.76,seed));
+  vec3 room = plaster;
+  if (depth >= 1.) {
+    // Framed print and a low cabinet on the back wall.
+    vec2 center = vec2(.32 + .36*seed, .62);
+    room = mix(room, vec3(.09,.07,.06), roomRect(hit,center,vec2(.19,.165)));
+    room = mix(room, plaster.bgr*.67, roomRect(hit,center,vec2(.169,.144)));
+    if (seed > .64) {
+      // Tall bookcase instead of the framed print.
+      vec2 shelf = fract(hit*vec2(14.,5.));
+      float books = step(.12,shelf.x)*step(.08,shelf.y)*step(shelf.y,.65+.22*fract(floor(hit.x*14.)*.71));
+      vec3 spine = mix(vec3(.34,.13,.06),vec3(.15,.32,.37),fract(dot(floor(hit*vec2(14.,5.)),vec2(.37,.58))));
+      room = mix(plaster, mix(vec3(.10,.065,.04),spine,books),roomRect(hit,vec2(.5,.42),vec2(.36,.4)));
+    } else {
+      room = mix(room, vec3(.28,.16,.09), roomRect(hit,vec2(.5,.13),vec2(.42,.13)));
+    }
+    room *= .68 + .32*smoothstep(.0,.24,min(hit.x,1.-hit.x));
+  } else if (t.x < t.y) {
+    room *= slope.x > 0. ? .62 : .78;
+    room *= .68 + .32*smoothstep(0.,.32,hit.y);
+    room *= 1. - .62*roomRect(vec2(depth,hit.y),vec2(.59,.57),vec2(.15,.18));
+  } else if (slope.y < 0.) {
+    room = vec3(.33,.22,.15) * (.8 + .2*hit.x);
+    room *= 1. - .47*roomRect(vec2(hit.x,depth),vec2(.5,.56),vec2(.33,.27));
+  } else {
+    room = plaster*.78 + vec3(1.6)*roomRect(vec2(hit.x,depth),vec2(.5,.49),vec2(.18,.11));
+  }
+  vec2 lightOffset = vec2(hit.x-.5,depth-.49);
+  room *= .72 + .48/(1. + 6.*dot(lightOffset,lightOffset)) - .26*depth;
+  // A separate plane gives the desk and lamp parallax against the back wall.
+  float deskZ = .38 + .23*seed;
+  if (depth > deskZ) {
+    vec2 p = pane + slope*deskZ;
+    if (seed < .5) p.x = 1. - p.x;
+    if (seed > .64) {
+      vec3 fabric = vec3(.13,.23,.24);
+      room = mix(room, fabric, roomRect(p,vec2(.5,.23),vec2(.34,.17)));
+      room = mix(room, fabric*.61, roomRect(p,vec2(.5,.135),vec2(.39,.095)));
+      room = mix(room, vec3(.72,.38,.15), roomRect(p,vec2(.3,.29),vec2(.077,.072)));
+      return room;
+    }
+    float desk = roomRect(p, vec2(.58,.29), vec2(.32,.022));
+    desk += roomRect(vec2(abs(p.x-.58),p.y),vec2(.27,.14),vec2(.018,.14));
+    desk += roomRect(p,vec2(.74,.39),vec2(.011,.09));
+    room = mix(room,vec3(.105,.071,.046),min(desk,1.));
+    room += vec3(1.5,1.15,.71)*roomRect(p,vec2(.74,.49),vec2(.077,.057));
+  }
+  return room;
+}
+`;
+
+function mapInteriors(sh, mask, grid, aperture, depthRatio) {
+  // Use the actual transformed vertex, including non-uniform scale, rotation
+  // and alternate coastal silhouettes. Interpolate the ray before division.
+  sh.vertexShader = 'varying vec4 vRoomRay;\n' + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
+    mat3 roomAxes = mat3(modelViewMatrix);
+    float roomSeed = 0.;
+    #ifdef USE_INSTANCING
+      roomAxes = roomAxes * mat3(instanceMatrix);
+      roomSeed = fract(dot(instanceMatrix[3].xz, vec2(.0731,.1477)));
+    #endif
+    vec3 across = abs(normal.x) > .5 ? roomAxes[2] : roomAxes[0];
+    vRoomRay = vec4(dot(mvPosition.xyz, normalize(across)),
+                    dot(mvPosition.xyz, normalize(roomAxes[1])),
+                    -dot(mvPosition.xyz, normalize(transformedNormal)), roomSeed);`);
+  sh.fragmentShader = ROOM_GLSL + sh.fragmentShader
+    .replace('#include <roughnessmap_fragment>', `
+      vec2 roomGrid = ${grid};
+      vec2 roomUV = clamp((fract(roomGrid)-.5) / ${aperture} + .5, 0., 1.);
+      float roomWeight = ${mask} * (1. - smoothstep(85., 175., length(vRoomRay.xyz)));
+      vec3 interior = vec3(1.);
+      if (roomWeight > .001) {
+        interior = roomInterior(roomUV, floor(roomGrid), ${depthRatio});
+        diffuseColor.rgb = mix(diffuseColor.rgb, interior * vec3(.19,.24,.29), roomWeight*.83);
+      }
+      #include <roughnessmap_fragment>`)
+    .replace('#include <lights_physical_fragment>', `
+      totalEmissiveRadiance *= mix(vec3(1.), interior*1.48, roomWeight);
+      totalEmissiveRadiance += interior * roomWeight * mix(.048,.006,uNight);
+      #include <lights_physical_fragment>`);
 }
 
 // Window masks keep glass and surrounding walls in one draw call.
@@ -554,15 +656,31 @@ function propMat(kind, wallMap) {
     m.normalScale.set(.32, .32);
   }
   if (kind === 'wall') m.onBeforeCompile = function (sh) { wallNormals(sh); };
+  if (kind === 'divideBarn') {
+    m.onBeforeCompile = function (sh) {
+      sh.uniforms.uNight = NIGHT;
+      // Only the projecting pane on the front of the barn, never the door.
+      sh.vertexShader = 'varying vec3 vBarn;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+        vBarn = vec3(uv, step(4.14,position.z)*step(2.,position.x)*step(.99,normal.z));`);
+      sh.fragmentShader = 'varying vec3 vBarn; uniform float uNight;\n' + sh.fragmentShader
+        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+          totalEmissiveRadiance += vec3(.65,.38,.17)*vBarn.z*uNight;`);
+      mapInteriors(sh, 'vBarn.z', 'vBarn.xy', 'vec2(1.)', 'vec2(1.65,2.15)');
+      glazeWindows(sh, 'vBarn.z');
+    };
+  }
   if (kind === 'coastalBuilding') coastalFacade(m);
   if (kind === 'marketFront') {
     m.roughness = .50;
     m.onBeforeCompile = function(sh) {
       sh.uniforms.uNight = NIGHT;
-      sh.vertexShader = sh.vertexShader.replace('#include <common>','#include <common>\nattribute float marketGlass; attribute float marketGlow; varying float vMarketGlass; varying float vMarketGlow;')
-        .replace('#include <begin_vertex>','#include <begin_vertex>\n vMarketGlass = marketGlass; vMarketGlow = marketGlow;');
-      sh.fragmentShader = sh.fragmentShader.replace('#include <common>','#include <common>\n varying float vMarketGlass; varying float vMarketGlow; uniform float uNight;')
+      sh.vertexShader = sh.vertexShader.replace('#include <common>','#include <common>\nattribute float marketGlass; attribute float marketGlow; varying vec2 vMarketPos; varying float vMarketGlass; varying float vMarketGlow;')
+        .replace('#include <begin_vertex>','#include <begin_vertex>\n vMarketPos = position.xy; vMarketGlass = marketGlass * abs(normal.z); vMarketGlow = marketGlow;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>','#include <common>\n varying vec2 vMarketPos; varying float vMarketGlass; varying float vMarketGlow; uniform float uNight;')
         .replace('#include <emissivemap_fragment>','#include <emissivemap_fragment>\n totalEmissiveRadiance += diffuseColor.rgb * vMarketGlow * uNight * .78;');
+      // Five storefront bays, each .188 of the local building width.
+      mapInteriors(sh, 'vMarketGlass', 'vec2(vMarketPos.x/.188+.5, (vMarketPos.y-.443)/.72+.5)',
+        'vec2(.926,.946)', 'vec2(1.3,.96)');
       glazeWindows(sh, 'vMarketGlass');
     };
   }
@@ -573,8 +691,9 @@ function propMat(kind, wallMap) {
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vBP; varying vec3 vBN; varying float vSeed;')
         .replace('#include <begin_vertex>', '#include <begin_vertex>\n#ifdef USE_INSTANCING\n vBP = position * vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz)); vSeed = instanceMatrix[3].x * 0.137 + instanceMatrix[3].z * 0.291;\n#else\n vBP = position; vSeed = 0.0;\n#endif\n vBN = normal;');
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vBP; varying vec3 vBN; varying float vSeed; uniform float uNight; float bh(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }')
-        .replace('#include <color_fragment>', '#include <color_fragment>\n float bwin = 0.0; float blit = 0.0; vec3 ban = abs(vBN);\n if (ban.y < 0.5) { float u = ban.x > ban.z ? vBP.z : vBP.x; vec2 g = vec2(u/3.4, vBP.y/3.8); vec2 id = floor(g); vec2 f = fract(g); bwin = step(0.2,f.x)*step(f.x,0.8)*step(0.24,f.y)*step(f.y,0.76)*step(3.0, vBP.y); blit = step(0.5, bh(id + vSeed)) * bwin; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.15,0.21,0.29) * (0.9 + 0.2*bh(vec2(floor(vBP.y/3.8), vSeed))), bwin * 0.8); }\n diffuseColor.rgb *= mix(0.62, 1.0, smoothstep(0.0, 6.0, vBP.y)) * (0.93 + 0.14 * bh(vec2(floor(vBP.y / 3.8), vSeed + 7.0)));')
+        .replace('#include <color_fragment>', '#include <color_fragment>\n vec2 g = vec2(0.0); float bwin = 0.0; float blit = 0.0; vec3 ban = abs(vBN);\n if (ban.y < 0.5) { float u = ban.x > ban.z ? vBP.z : vBP.x; g = vec2(u/3.4, vBP.y/3.8); vec2 id = floor(g); vec2 f = fract(g); bwin = step(0.2,f.x)*step(f.x,0.8)*step(0.24,f.y)*step(f.y,0.76)*step(3.0, vBP.y); blit = step(0.5, bh(id + vSeed)) * bwin; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.15,0.21,0.29) * (0.9 + 0.2*bh(vec2(floor(vBP.y/3.8), vSeed))), bwin * 0.8); }\n diffuseColor.rgb *= mix(0.62, 1.0, smoothstep(0.0, 6.0, vBP.y)) * (0.93 + 0.14 * bh(vec2(floor(vBP.y / 3.8), vSeed + 7.0)));')
         .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance += vec3(1.0,0.7,0.38) * blit * uNight * 1.15;');
+      mapInteriors(sh, 'bwin', 'g', 'vec2(.60,.52)', 'vec2(1.5,1.55)');
       glazeWindows(sh, 'bwin');
     };
   }
@@ -690,8 +809,8 @@ function buildWorld(mapIdx, quality) {
   const CH = 400, store = new Map(), kits = makeKits(map), mats = {}, rndG = mulberry32(map.seed * 4421 + 3);
   let wallMap;
   const matFor = function (kind) {
-    if (kind === 'house' || kind === 'divideBarn') kind = 'wall';
-    else if (kind !== 'building' && kind !== 'coastalBuilding' && kind !== 'marketFront') kind = 'std';
+    if (kind === 'house') kind = 'building';
+    else if (kind !== 'building' && kind !== 'coastalBuilding' && kind !== 'marketFront' && kind !== 'divideBarn') kind = 'std';
     if (kind !== 'std' && !wallMap) wallMap = noiseNormalMap(923, 128, .38);
     return mats[kind] || (mats[kind] = propMat(kind, wallMap));
   };
