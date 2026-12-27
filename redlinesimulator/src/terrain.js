@@ -227,25 +227,92 @@ void main(){\n\
 }'
 };
 
+// r128's bloom pass defaults to normalized 8-bit intermediates, even when
+// the composer is half-float. Keep the highlights linear until FinalShader.
+function configureHDRBloom(pass) {
+  const targets = [pass.renderTargetBright, ...pass.renderTargetsHorizontal, ...pass.renderTargetsVertical];
+  for (const target of targets) {
+    target.texture.type = THREE.HalfFloatType;
+    target.texture.encoding = THREE.LinearEncoding;
+    target.depthBuffer = false;
+  }
+  // Include saturated lights without letting ordinary white surfaces bloom.
+  // Extract only the excess energy, with a soft knee to avoid popping.
+  pass.threshold = 1.12;
+  pass.highPassUniforms.smoothWidth.value = .24;
+  pass.materialHighPassFilter.fragmentShader = `
+    uniform sampler2D tDiffuse;
+    uniform float luminosityThreshold, smoothWidth;
+    varying vec2 vUv;
+    void main() {
+      vec3 c = max(texture2D(tDiffuse,vUv).rgb,vec3(0.));
+      float peak = max(max(c.r,c.g),c.b);
+      float brightness = mix(dot(c,vec3(.2126,.7152,.0722)),peak,.63);
+      float excess = brightness-luminosityThreshold;
+      float knee = clamp(excess+smoothWidth,0.,2.*smoothWidth);
+      float energy = max(excess,knee*knee/(4.*smoothWidth));
+      gl_FragColor = vec4(c*(energy/max(brightness,.0001)),1.);
+    }`;
+  // The pass sums five weighted mip levels. Ignore the accumulated alpha
+  // so that the strength scales the blurred radiance exactly once.
+  pass.materialCopy.blending = THREE.CustomBlending;
+  pass.materialCopy.blendSrc = THREE.OneFactor;
+  pass.materialCopy.blendDst = THREE.OneFactor;
+  pass.materialCopy.blendSrcAlpha = THREE.ZeroFactor;
+  pass.materialCopy.blendDstAlpha = THREE.OneFactor;
+}
+
+function hdrSceneTarget(renderer,q) {
+  const gl2 = renderer.capabilities.isWebGL2;
+  const has = name => renderer.extensions.has(name);
+  if (gl2 ? !has('EXT_color_buffer_float') && !has('EXT_color_buffer_half_float') :
+      !has('OES_texture_half_float') || !has('OES_texture_half_float_linear') || !has('EXT_color_buffer_half_float')) return null;
+  const opts = {type:THREE.HalfFloatType,format:THREE.RGBAFormat,encoding:THREE.LinearEncoding};
+  if (gl2) {
+    const gl = renderer.getContext();
+    const counts = gl.getInternalformatParameter(gl.RENDERBUFFER,gl.RGBA16F,gl.SAMPLES) || [];
+    const samples = Array.from(counts).find(n=>n>1 && n<=(q>=2?4:2));
+    if (samples) {
+      const target = new THREE.WebGLMultisampleRenderTarget(4,4,opts);
+      target.samples = samples;
+      return target;
+    }
+  }
+  return new THREE.WebGLRenderTarget(4,4,opts);
+}
+
 const Post = {
   on: false, composer: null, bloom: null, fin: null, rp: null,
   init: function (renderer, scene, camera, w, h, pr, q) {
     this.dispose();
     try {
       if (!THREE.EffectComposer || !THREE.UnrealBloomPass || !THREE.RenderPass || !THREE.ShaderPass) return false;
-      const gl2 = renderer.capabilities.isWebGL2;
-      const rt = gl2 ? new THREE.WebGLMultisampleRenderTarget(4, 4, { type: THREE.HalfFloatType, format: THREE.RGBAFormat }) : new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, format: THREE.RGBAFormat });
-      if (gl2) rt.samples = q >= 2 ? 4 : 2;
+      const rt = hdrSceneTarget(renderer,q);
+      if (!rt) return false;
       const c = this.composer = new THREE.EffectComposer(renderer, rt);
       c.setPixelRatio(pr); c.setSize(w, h);
       this.rp = new THREE.RenderPass(scene, camera); c.addPass(this.rp);
       this.bloom = new THREE.UnrealBloomPass(new THREE.Vector2(Math.max(64, w >> 1), Math.max(64, h >> 1)), 0.5, 0.65, 1.0);
+      configureHDRBloom(this.bloom);
       c.addPass(this.bloom);
       this.fin = new THREE.ShaderPass(FinalShader); this.fin.renderToScreen = true; c.addPass(this.fin);
       this.on = true; return true;
-    } catch (e) { if (window.console) console.error('post init failed', e); this.dispose(); return false; }
+    } catch (e) { this.dispose(); if (window.console) console.error('post init failed', e); this.dispose(); return false; }
   },
   resize: function (w, h, pr) { if (this.composer) { this.composer.setPixelRatio(pr); this.composer.setSize(w, h); if (this.bloom) this.bloom.setSize(Math.max(64, w >> 1), Math.max(64, h >> 1)); } },
   setCamera: function (scene, camera) { if (this.rp) { this.rp.scene = scene; this.rp.camera = camera; } },
-  dispose: function () { this.on = false; if (this.composer) { try { this.composer.renderTarget1.dispose(); this.composer.renderTarget2.dispose(); } catch (e) { /* ignore */ } } this.composer = null; this.bloom = null; this.fin = null; this.rp = null; }
+  dispose: function () {
+    this.on = false;
+    const c = this.composer, b = this.bloom;
+    if (b) {
+      b.dispose();
+      for (const m of [b.materialHighPassFilter,b.compositeMaterial,b.materialCopy,b.basic,...b.separableBlurMaterials]) m.dispose();
+    }
+    if (this.fin) this.fin.material.dispose();
+    if (c) {
+      c.renderTarget1.dispose(); c.renderTarget2.dispose();
+      c.copyPass.material.dispose();
+    }
+    this.composer = this.bloom = this.fin = this.rp = null;
+  }
 };

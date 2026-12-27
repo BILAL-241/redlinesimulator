@@ -35,13 +35,13 @@ const Game = {
   mode: 'boot', W: null, mapIdx: -1, env: null, player: null, rivals: [], traffic: [], trafficPool: [], ev: null, wp: null,
   hours: 12, acc: 0, simT: 0, camH: 0, camP: { x: 0, y: 0, z: 0 }, camShake: 0, saveT: 0, todT: 0, hintT: 0, nearEv: null, nearTrap: null,
   drift: { score: 0, t: 0, quiet: 0 }, kmAcc: 0, lastHit: 0, lastImpactSound: -1, outT: 0, waterT: 0, coolMiss: 0, toastT: 0, cashT: 0, cashSum: 0, pauseFrom: 'roam',
-  miniT: 0, bigMapT: 0, smoke: null, spark: null, flame: null, headL: null, last: 0, fatalCount: 0, loading: false, traps: {}, pose: {}, keepWorld: false,
+  miniT: 0, bigMapT: 0, smoke: null, spark: null, headL: null, last: 0, fatalCount: 0, loading: false, traps: {}, pose: {}, keepWorld: false,
 
   /* ---------------------------- boot ---------------------------- */
   init: function () {
     if (!initGL()) return false;
     Input.init(); Garage.init();
-    const tex = softTexture(); this.smoke = new Particles(500, false, tex); this.spark = new Particles(160, true, tex); this.flame = new Particles(120, true, tex);
+    const tex = softTexture(); this.smoke = new Particles(500, false, tex); this.spark = new Particles(160, true, tex);
     this.worldEnv = makeWorldEnvironments(GL.renderer);
     GL.onRebuild = function () { Game.rebuildAfterLoss(); };
     GL.onQuality = function () { Game.applyShadowFlags(); };
@@ -89,7 +89,7 @@ const Game = {
     this.missionReset(); Net.leaveWorld();
     if (this.player && this.player.mesh) { this.player.mesh.parent && this.player.mesh.parent.remove(this.player.mesh); }
     this.clearRivals(); this.clearTraffic();
-    if (this.W) { this.smoke.clear(); this.spark.clear(); this.flame.clear(); this.W.paintProbe.dispose(); this.W.dispose(); this.W = null; }
+    if (this.W) { this.smoke.clear(); this.spark.clear(); this.W.paintProbe.dispose(); this.W.dispose(); this.W = null; }
     this.player = null; this.mapIdx = -1; this.wp = null; this.nearEv = null;
   },
   start: function () { // from menu: continue where we left off
@@ -113,8 +113,11 @@ const Game = {
     this.W = buildWorld(idx, q); this.mapIdx = idx; this.miniT = 0; const W = this.W;
     this.onFoot = false; this.walk = null; this.parked = []; this.chasers = []; this.cops = []; this.peds = []; this.wanted = 0; this.lostT = 0;
     W.paintProbe = makePaintProbe(W);
+    // Keep one non-shadowing exhaust light so boost never recompiles the scene.
+    W.jetLight = new THREE.PointLight(0x439cff,0,4.3,2);
+    W.scene.add(W.jetLight);
     W.weather = makeStreetWeather(W,this.smoke.mat.uniforms.map.value);
-    W.environments = this.worldEnv; [this.smoke.points, this.spark.points, this.flame.points].forEach(function (p) { W.scene.add(p); });
+    W.environments = this.worldEnv; [this.smoke.points, this.spark.points].forEach(function (p) { W.scene.add(p); });
     this.hours = mapClock(map); this.todT = 0;
     this.makePlayer();
     const p = SAVE.pos;
@@ -552,8 +555,16 @@ const Game = {
       const off = !v.onRoad, c = off ? [0.62, 0.52, 0.38] : [0.82, 0.82, 0.84];
       [-1, 1].forEach((s) => { if (Math.random() < Math.min(1, v.slip * dt * 50)) this.smoke.emit(v.x - sh * v.halfL * 0.7 + lx * s * v.halfW, v.y + 0.25, v.z - ch * v.halfL * 0.7 + lz * s * v.halfW, v.vx * 0.2 + (Math.random() - 0.5), 0.6 + Math.random() * 0.5, v.vz * 0.2 + (Math.random() - 0.5), 1.1 + Math.random() * 0.6, 0.9, 2.2, c[0], c[1], c[2], off ? 0.35 : 0.42); });
     } else if (!v.onRoad && sp > 12 && Math.random() < dt * 40) this.smoke.emit(v.x - sh * 1.5, v.y + 0.2, v.z - ch * 1.5, (Math.random() - 0.5) * 2, 0.8, (Math.random() - 0.5) * 2, 0.9, 0.7, 2.0, 0.6, 0.5, 0.36, 0.28);
-    if (v.boosting) for (let i = 0; i < 2; i++) this.flame.emit(v.x - sh * (v.halfL + 0.2) + lx * (Math.random() - 0.5) * 0.5, v.y + 0.45, v.z - ch * (v.halfL + 0.2) + lz * (Math.random() - 0.5) * 0.5, -sh * 5 + v.vx * 0.3, 0.2, -ch * 5 + v.vz * 0.3, 0.22, 0.5, -1.2, 0.3, 0.6, 1, 0.9);
-    this.smoke.update(dt, GL.h); this.spark.update(dt, GL.h); this.flame.update(dt, GL.h);
+    const W = this.W;
+    const power = updateNitroJets(v,!this.onFoot,W.time,dt);
+    W.jetLight.intensity = 3.2*power;
+    if (power>0) {
+      const {group,tip} = v.jets;
+      group.updateWorldMatrix(true,false);
+      W.jetLight.position.set(0,tip.y+.14,tip.z-.58).applyMatrix4(group.matrixWorld);
+    }
+    for (const rival of this.rivals) updateNitroJets(rival,true,W.time,dt);
+    this.smoke.update(dt, GL.h); this.spark.update(dt, GL.h);
   },
 
   /* ---------------------------- camera ---------------------------- */

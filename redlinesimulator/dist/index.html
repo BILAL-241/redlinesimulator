@@ -1500,6 +1500,7 @@ function addLights(bag, sh, fn, make) {
 function addExhaust(bag, sh, fn, stage) {
   const zr = -sh.L / 2 + 0.06, y = fn.yBotAt(zr) + 0.1, r = 0.045 + stage * 0.008;
   [-1, 1].forEach(function (s) { bag.prim('chrome', 'cyl', T(s * sh.W * 0.28, y, zr - 0.02, Math.PI / 2, 0, 0, r, 0.14, r)); bag.prim('dark', 'cyl', T(s * sh.W * 0.28, y, zr - 0.09, Math.PI / 2, 0, 0, r * 0.7, 0.02, r * 0.7)); });
+  return {x:sh.W*.28,y,z:zr-.10,r};
 }
 
 function addSpoiler(bag, sh, fn, sp) {
@@ -1981,7 +1982,7 @@ function buildCarMesh(car, prof, opts) {
     buildGreenhouse(sh, bag, fn);
     if(car.edition) arrivalDetails(bag, sh, fn, car.edition); else addLights(bag, sh, fn, car.make);
   }
-  if(car.edition!=='fastback') addExhaust(bag, sh, fn, prof.perf ? prof.perf.engine : 0);
+  const exhaust = car.edition==='fastback' ? null : addExhaust(bag, sh, fn, prof.perf ? prof.perf.engine : 0);
   if(modernBody(sh) && prof.spoiler){
     const p=prof.spoiler, L=sh.L,W=sh.W,z=-L*.5+.34, y=fn.yTopAt(z);
     const h=p>=3?(sh.edition==='clubsport'?.19:.13):p===2?.087:.041;
@@ -2034,7 +2035,7 @@ function buildCarMesh(car, prof, opts) {
 
   group.traverse(function (o) { if (o.isMesh && opts.noShadow) o.castShadow = false; });
   const api = {
-    wheels: wheels, bodyMat: M.paint, tailMat: M.tail, headMat: M.head, glow: glow, body: body,
+    exhaust, wheels: wheels, bodyMat: M.paint, tailMat: M.tail, headMat: M.head, glow: glow, body: body,
     dims: { L: sh.L, W: sh.W, roof: sh.gh.roof, wheelR: sh.R, belt: sh.gh.belt, wb: sh.wb },
     setBrake: function (on) { M.tail.emissiveIntensity = on ? 3.6 : api.tailBase; },
     setNight: function (n) { api.tailBase = 0.9 + n * 0.9; M.head.emissiveIntensity = 0.9 + n * 3.4; },
@@ -2598,27 +2599,94 @@ void main(){\n\
 }'
 };
 
+// r128's bloom pass defaults to normalized 8-bit intermediates, even when
+// the composer is half-float. Keep the highlights linear until FinalShader.
+function configureHDRBloom(pass) {
+  const targets = [pass.renderTargetBright, ...pass.renderTargetsHorizontal, ...pass.renderTargetsVertical];
+  for (const target of targets) {
+    target.texture.type = THREE.HalfFloatType;
+    target.texture.encoding = THREE.LinearEncoding;
+    target.depthBuffer = false;
+  }
+  // Include saturated lights without letting ordinary white surfaces bloom.
+  // Extract only the excess energy, with a soft knee to avoid popping.
+  pass.threshold = 1.12;
+  pass.highPassUniforms.smoothWidth.value = .24;
+  pass.materialHighPassFilter.fragmentShader = `
+    uniform sampler2D tDiffuse;
+    uniform float luminosityThreshold, smoothWidth;
+    varying vec2 vUv;
+    void main() {
+      vec3 c = max(texture2D(tDiffuse,vUv).rgb,vec3(0.));
+      float peak = max(max(c.r,c.g),c.b);
+      float brightness = mix(dot(c,vec3(.2126,.7152,.0722)),peak,.63);
+      float excess = brightness-luminosityThreshold;
+      float knee = clamp(excess+smoothWidth,0.,2.*smoothWidth);
+      float energy = max(excess,knee*knee/(4.*smoothWidth));
+      gl_FragColor = vec4(c*(energy/max(brightness,.0001)),1.);
+    }`;
+  // The pass sums five weighted mip levels. Ignore the accumulated alpha
+  // so that the strength scales the blurred radiance exactly once.
+  pass.materialCopy.blending = THREE.CustomBlending;
+  pass.materialCopy.blendSrc = THREE.OneFactor;
+  pass.materialCopy.blendDst = THREE.OneFactor;
+  pass.materialCopy.blendSrcAlpha = THREE.ZeroFactor;
+  pass.materialCopy.blendDstAlpha = THREE.OneFactor;
+}
+
+function hdrSceneTarget(renderer,q) {
+  const gl2 = renderer.capabilities.isWebGL2;
+  const has = name => renderer.extensions.has(name);
+  if (gl2 ? !has('EXT_color_buffer_float') && !has('EXT_color_buffer_half_float') :
+      !has('OES_texture_half_float') || !has('OES_texture_half_float_linear') || !has('EXT_color_buffer_half_float')) return null;
+  const opts = {type:THREE.HalfFloatType,format:THREE.RGBAFormat,encoding:THREE.LinearEncoding};
+  if (gl2) {
+    const gl = renderer.getContext();
+    const counts = gl.getInternalformatParameter(gl.RENDERBUFFER,gl.RGBA16F,gl.SAMPLES) || [];
+    const samples = Array.from(counts).find(n=>n>1 && n<=(q>=2?4:2));
+    if (samples) {
+      const target = new THREE.WebGLMultisampleRenderTarget(4,4,opts);
+      target.samples = samples;
+      return target;
+    }
+  }
+  return new THREE.WebGLRenderTarget(4,4,opts);
+}
+
 const Post = {
   on: false, composer: null, bloom: null, fin: null, rp: null,
   init: function (renderer, scene, camera, w, h, pr, q) {
     this.dispose();
     try {
       if (!THREE.EffectComposer || !THREE.UnrealBloomPass || !THREE.RenderPass || !THREE.ShaderPass) return false;
-      const gl2 = renderer.capabilities.isWebGL2;
-      const rt = gl2 ? new THREE.WebGLMultisampleRenderTarget(4, 4, { type: THREE.HalfFloatType, format: THREE.RGBAFormat }) : new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, format: THREE.RGBAFormat });
-      if (gl2) rt.samples = q >= 2 ? 4 : 2;
+      const rt = hdrSceneTarget(renderer,q);
+      if (!rt) return false;
       const c = this.composer = new THREE.EffectComposer(renderer, rt);
       c.setPixelRatio(pr); c.setSize(w, h);
       this.rp = new THREE.RenderPass(scene, camera); c.addPass(this.rp);
       this.bloom = new THREE.UnrealBloomPass(new THREE.Vector2(Math.max(64, w >> 1), Math.max(64, h >> 1)), 0.5, 0.65, 1.0);
+      configureHDRBloom(this.bloom);
       c.addPass(this.bloom);
       this.fin = new THREE.ShaderPass(FinalShader); this.fin.renderToScreen = true; c.addPass(this.fin);
       this.on = true; return true;
-    } catch (e) { if (window.console) console.error('post init failed', e); this.dispose(); return false; }
+    } catch (e) { this.dispose(); if (window.console) console.error('post init failed', e); this.dispose(); return false; }
   },
   resize: function (w, h, pr) { if (this.composer) { this.composer.setPixelRatio(pr); this.composer.setSize(w, h); if (this.bloom) this.bloom.setSize(Math.max(64, w >> 1), Math.max(64, h >> 1)); } },
   setCamera: function (scene, camera) { if (this.rp) { this.rp.scene = scene; this.rp.camera = camera; } },
-  dispose: function () { this.on = false; if (this.composer) { try { this.composer.renderTarget1.dispose(); this.composer.renderTarget2.dispose(); } catch (e) { /* ignore */ } } this.composer = null; this.bloom = null; this.fin = null; this.rp = null; }
+  dispose: function () {
+    this.on = false;
+    const c = this.composer, b = this.bloom;
+    if (b) {
+      b.dispose();
+      for (const m of [b.materialHighPassFilter,b.compositeMaterial,b.materialCopy,b.basic,...b.separableBlurMaterials]) m.dispose();
+    }
+    if (this.fin) this.fin.material.dispose();
+    if (c) {
+      c.renderTarget1.dispose(); c.renderTarget2.dispose();
+      c.copyPass.material.dispose();
+    }
+    this.composer = this.bloom = this.fin = this.rp = null;
+  }
 };
 
 /* ---- world.js ---- */
@@ -3521,23 +3589,193 @@ function rearLightPosition(target, dims) {
   return target.set(0, Math.max(.55,dims.belt*.85), -dims.L*.5-.24);
 }
 
+// Camera-facing slices accumulate scattering only in front of opaque surfaces.
+// Shared depth testing also works with the mirrored street and paint cameras.
+function makeStreetAtmosphere(W) {
+  const sky = W.sky.material.uniforms;
+  const uniforms = {uNight:NIGHT, uTime:sky.uTime, uAhead:sky.uAhead,
+    uGround:{value:0}, uLayers:{value:1}, uSlices:{value:1}};
+  function slices(count, instanced, nx=1, ny=1) {
+    const geo = instanced ? new THREE.InstancedBufferGeometry() : new THREE.BufferGeometry();
+    const verts = [], indices = [];
+    for (let i=0; i<count; i++) {
+      for (let y=0;y<=ny;y++) for (let x=0;x<=nx;x++) {
+        const j = verts.length/3;
+        verts.push(2*x/nx-1,2*y/ny-1,i);
+        if (x<nx && y<ny) indices.push(j,j+1,j+nx+2, j,j+nx+2,j+nx+1);
+      }
+    }
+    geo.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));
+    geo.setIndex(indices);
+    return geo;
+  }
+  function batch(name,geo,blending,vertexShader,fragmentShader) {
+    const m = new THREE.Mesh(geo,new THREE.ShaderMaterial({
+      transparent:true, depthWrite:false, fog:false, blending, uniforms, vertexShader, fragmentShader
+    }));
+    m.name = name;
+    m.frustumCulled = false;
+    W.scene.add(m);
+    return m;
+  }
+  // Integrate a low bank of drifting mist from far to near. Increasing step
+  // lengths keep the densest sampling near the car and leave the sky clear.
+  // Evaluate slow-changing density on a grid instead of repeating the wind
+  // and phase calculations at full display resolution on every layer.
+  const cols = 40, rows = 32;
+  const mist = batch('street-mist',slices(12,false,cols,rows),THREE.NormalBlending,`
+    uniform float uLayers, uTime, uNight, uGround;
+    uniform vec3 uAhead;
+    varying vec4 vFog;
+    void main(){
+      float t = 1. - position.z/uLayers, prev = t-1./uLayers;
+      float a = 3.+185.*prev*prev, b = 3.+185.*t*t;
+      float stepSize = b-a;
+      vec3 eye = vec3(position.xy/vec2(projectionMatrix[0][0],projectionMatrix[1][1]),-1.) * (.5*(a+b));
+      vec3 ray = eye * mat3(viewMatrix);
+      gl_Position = projectionMatrix * vec4(eye,1.);
+      vec3 p = cameraPosition + ray;
+      float h = (p.y-uGround)*.112;
+      float bank = exp2(-h*h);
+      vec2 wind = p.xz * .085 + uTime * vec2(.065,-.023);
+      float vapor = .78 + .32*sin(wind.x+wind.y)*sin(wind.y*1.6-wind.x*.51);
+      float opticalDepth = bank * vapor * stepSize * (.00042+.00165*uNight);
+      float forward = max(0.,dot(normalize(ray),uAhead));
+      vec3 glow = vec3(.29,.112,.033) * pow(forward,8.);
+      vec3 tint = mix(vec3(.55,.65,.8), vec3(.094,.15,.27)+glow, uNight);
+      vFog = vec4(tint,1.-exp(-opticalDepth));
+    }`,`
+    varying vec4 vFog;
+    void main(){
+      gl_FragColor = vFog;
+      #include <tonemapping_fragment>
+      #include <encodings_fragment>
+    }`);
+  mist.renderOrder = 1;
+
+  // Each neon strip is a line segment surrounded by scattering air. A zero
+  // half-axis denotes a streetlamp, with its origin at the actual bulb.
+  const capacity = 72, geo = slices(17,true);
+  for (const key of ['source','halfAxis','radiance']) {
+    geo.setAttribute(key,new THREE.InstancedBufferAttribute(new Float32Array(capacity*3),3)
+      .setUsage(THREE.DynamicDrawUsage));
+  }
+  geo.instanceCount = 0;
+  const lights = batch('street-light-volumes',geo,THREE.AdditiveBlending,`
+    attribute vec3 source, halfAxis, radiance;
+    uniform float uSlices, uTime;
+    varying vec3 vOffset, vAxis, vLight;
+    varying float vThickness;
+    void main(){
+      bool lamp = dot(halfAxis,halfAxis)<.001;
+      mat3 view = mat3(viewMatrix);
+      vec3 center = lamp ? vec3(0.,-4.,0.) : vec3(0.);
+      vec3 extent = lamp ? vec3(5.8) : abs(view*halfAxis)+vec3(2.6);
+      float z = (2.*position.z+1.)/uSlices-1.;
+      vec3 local = vec3(position.xy,z)*extent;
+      vec3 eye = (viewMatrix*vec4(source+center,1.)).xyz + local;
+      vOffset = center + local*view;
+      vAxis = halfAxis;
+      vec2 wind = (source.xz+vOffset.xz)*.085 + uTime*vec2(.065,-.023);
+      vLight = radiance * (1.+.16*sin(wind.x+wind.y)*sin(wind.y*1.6-wind.x*.51));
+      vThickness = 2.*extent.z/uSlices;
+      gl_Position = projectionMatrix * vec4(eye,1.);
+    }`,`
+    varying vec3 vOffset, vAxis, vLight;
+    varying float vThickness;
+    void main(){
+      float len2 = dot(vAxis,vAxis);
+      float scatter;
+      if (len2<.001) {
+        float down = -vOffset.y;
+        float radius = .39 + .412*max(down,0.);
+        float r2 = dot(vOffset.xz,vOffset.xz);
+        float cone = 1.-smoothstep(.16,1.,r2/(radius*radius));
+        cone *= smoothstep(-.1,.28,down)*(1.-smoothstep(8.35,9.55,down));
+        scatter = (.215+.008*max(0.,down))*cone/(1.+.59*max(0.,down));
+        scatter += .36*exp2(-3.1*(r2+down*down));
+      } else {
+        vec3 delta = vOffset-vAxis*clamp(dot(vAxis,vOffset)/len2,-1.,1.);
+        float d2 = dot(delta,delta);
+        scatter = .168*exp2(-4.4*d2)+.034*exp2(-.97*d2);
+      }
+      gl_FragColor = vec4(vLight, min(.75,scatter*vThickness));
+      #include <tonemapping_fragment>
+      #include <encodings_fragment>
+    }`);
+  lights.renderOrder = 2;
+
+  const sources = [], nearby = [], warm = new THREE.Color(1,.76,.39);
+  function add(x,y,z,ax,ay,az,color,lamp,material) {
+    sources.push({x,y,z,ax,ay,az,color,lamp,material});
+  }
+  function neon(x,y,z,w,h,d,color) {
+    const span = Math.max(w,h,d);
+    add(x,y+h*.5,z,w===span?w*.5:0,h===span?h*.5:0,d===span?d*.5:0,color);
+  }
+  function lampHead(x,y,z,lamp) {
+    add(x,y,z,0,0,0,warm,lamp);
+  }
+  function gantry(mesh) {
+    const p = mesh.position, a = mesh.rotation.y;
+    add(p.x,p.y+7.2,p.z,11*Math.cos(a),0,-11*Math.sin(a),mesh.material.emissive,null,mesh.material);
+  }
+  function update(px,pz,ground) {
+    const q = W.quality, night = NIGHT.value, range = [84,120,160][q];
+    uniforms.uGround.value = ground;
+    uniforms.uLayers.value = [6,9,12][q];
+    uniforms.uSlices.value = [9,13,17][q];
+    mist.geometry.setDrawRange(0,6*cols*rows*uniforms.uLayers.value);
+    geo.setDrawRange(0,6*uniforms.uSlices.value);
+    nearby.length = 0;
+    for (const s of sources) {
+      if (s.lamp && (s.lamp.broken || !night)) continue;
+      const dx = px-s.x, dz = pz-s.z;
+      s.distance2 = dx*dx+dz*dz;
+      if (s.distance2<range*range) nearby.push(s);
+    }
+    const limit = [24,48,capacity][q];
+    if (nearby.length>limit) nearby.sort((a,b)=>a.distance2-b.distance2);
+    geo.instanceCount = Math.min(nearby.length,limit);
+    lights.visible = geo.instanceCount>0;
+    const a = geo.attributes;
+    for (let i=0;i<geo.instanceCount;i++) {
+      const s = nearby[i], c = s.color;
+      const power = s.lamp ? night : (.1+.9*night)*(s.material?s.material.emissiveIntensity:1);
+      const gain = power*(1-smoothstep(.48,1,s.distance2/(range*range)));
+      a.source.setXYZ(i,s.x,s.y,s.z);
+      a.halfAxis.setXYZ(i,s.ax,s.ay,s.az);
+      a.radiance.setXYZ(i,c.r*gain,c.g*gain,c.b*gain);
+    }
+    a.source.needsUpdate = a.halfAxis.needsUpdate = a.radiance.needsUpdate = true;
+  }
+  return {mist,lights,neon,lampHead,gantry,update};
+}
+
 // Visible emission lives in the source materials. A small, fixed light budget
 // supplies diffuse and specular light to nearby PBR surfaces without compiling
 // a new shader every time a vehicle arrives or a storefront leaves view.
-function createSpillLights(scene) {
+function createSpillLights(scene, atmosphere) {
   const cells = new Map(), size = 40, key = (i,j) => i*65536+j;
   const slots = [], candidates = [], tails = new WeakMap(), chosen = new Set();
   const amber = lin('#ffb360'), room = lin('#ffd29b'), cool = lin('#9cdcff');
   const red = lin('#ff1220'), market = lin('#8ceaff');
   const position = new THREE.Vector3();
-  function add(kind, x, y, z, color, power, range, nx=0, nz=0, material=null) {
+  function add(kind, x, y, z, color, power, range, nx=0, nz=0, material=null, lamp=null) {
     const id = key(Math.floor(x/size), Math.floor(z/size));
     if (!cells.has(id)) cells.set(id, []);
-    cells.get(id).push({kind,x,y,z,color,power,range,nx,nz,material});
+    cells.get(id).push({kind,x,y,z,color,power,range,nx,nz,material,lamp});
   }
-  function register(kind,x,y,z,w,h,d,angle,color) {
+  function register(kind,x,y,z,w,h,d,angle,color,lamp) {
+    if (kind === 'lampHead') {
+      const hx = x+1.9*Math.sin(angle), hz = z+1.9*Math.cos(angle);
+      if (atmosphere) atmosphere.lampHead(hx,y+8.25,hz,lamp);
+      add('lamp',hx,y+6.7,hz,room,3.1,14,0,0,null,lamp);
+      return;
+    }
     if (kind === 'neon') {
-      add('sign', x, y+.16, z, color, w>6 || d>6 ? 3.6 : 2.1, w>6 || d>6 ? 23 : 15);
+      if (atmosphere) atmosphere.neon(x,y,z,w,h,d,color);
+      add('sign', x, y+h*.5, z, color, w>6 || d>6 ? 3.6 : 2.1, w>6 || d>6 ? 23 : 15);
       return;
     }
     if (!['building','house','coastalBuilding','marketFront','divideBarn'].includes(kind)) return;
@@ -3580,6 +3818,7 @@ function createSpillLights(scene) {
     }
   }
   function gantry(mesh) {
+    if (atmosphere) atmosphere.gantry(mesh);
     add('sign',mesh.position.x,mesh.position.y+6.9,mesh.position.z,amber,2.8,23,0,0,mesh.material);
   }
   function update(p,dt,quality,night,game,remotes) {
@@ -3596,9 +3835,9 @@ function createSpillLights(scene) {
       if (!list) continue;
       for (const a of list) {
         const dx = p.x-a.x, dz = p.z-a.z, d2 = dx*dx+dz*dz;
-        if (d2>35*35 || dx*a.nx+dz*a.nz < -.1) continue;
+        if ((a.lamp && a.lamp.broken) || d2>35*35 || dx*a.nx+dz*a.nz < -.1) continue;
         const brightness = a.material ? a.material.emissiveIntensity :
-          a.kind === 'window' ? night : .18+.82*night;
+          a.kind === 'window' || a.lamp ? night : .18+.82*night;
         a.intensity = a.power * brightness;
         if (a.intensity <= 0) continue;
         a.score = a.intensity/(30+d2);
@@ -3711,8 +3950,9 @@ function buildWorld(mapIdx, quality) {
   W.waterY = th.wl === null ? -1e9 : th.wl;
   const F = generateRoads(map); W.F = F; W.net = F.net;
   const sc = W.scene; sc.fog = new THREE.FogExp2(0xaabbcc, map.fog);
-  W.spill = createSpillLights(sc);
   W.sky = makeSky(); sc.add(W.sky);
+  W.atmosphere = makeStreetAtmosphere(W);
+  W.spill = createSpillLights(sc,W.atmosphere);
   W.hemi = new THREE.HemisphereLight(0xffffff, 0x555555, 0.8); sc.add(W.hemi);
   W.sun = new THREE.DirectionalLight(0xffffff, 2); W.sun.castShadow = q >= 1;
   const sm = q >= 2 ? 2048 : 1024; W.sun.shadow.mapSize.set(sm, sm);
@@ -3749,7 +3989,7 @@ function buildWorld(mapIdx, quality) {
     return mats[kind] || (mats[kind] = propMat(kind, wallMap));
   };
   const put = function (kind, x, y, z, sx, sy, sz, ry, col, lamp) {
-    W.spill.register(kind,x,y,z,sx,sy,sz,ry,col);
+    W.spill.register(kind,x,y,z,sx,sy,sz,ry,col,lamp);
     const cx = Math.floor(x / CH), cz = Math.floor(z / CH), key = cx * 4096 + cz;
     let ch = store.get(key); if (!ch) store.set(key, ch = { cx: cx, cz: cz, kinds: {} });
     (ch.kinds[kind] || (ch.kinds[kind] = [])).push({ m: mat4(x, y, z, sx, sy, sz, ry), c: col, lamp: lamp });
@@ -3965,7 +4205,7 @@ function buildWorld(mapIdx, quality) {
       while (s < rt.len) {
         const o = rt.at(s), px = o.x + -o.tz * side * (r.w / 2 + 2.6), pz = o.z + o.tx * side * (r.w / 2 + 2.6);
         if ((theme !== 'divide' || divideZone(px) === 'coast') && roadClear(px, pz, 0.6)) {
-          const ry = Math.atan2(-o.tx * side, -o.tz * side) + Math.PI;
+          const ry = Math.atan2(o.tz * side, -o.tx * side); // arm points toward the lane
           const lamp = { y: terrH(px, pz) + 0.05, ry: ry };
           addCol(px, pz, 0.3, 0.3, true, lamp);
           put('lamp', px, lamp.y, pz, 1, 1, 1, ry, white, lamp);
@@ -4002,7 +4242,7 @@ function buildWorld(mapIdx, quality) {
   W.knockLamp = function (col, dx, dz, impact) {
     if (!col.lamp || col.broken) return false;
     const lamp = col.lamp;
-    col.broken = true;
+    col.broken = lamp.broken = true;
     lamp.x = col.x; lamp.z = col.z; lamp.dx = dx; lamp.dz = dz; lamp.t = 0;
     lamp.duration = clamp(1.12 - impact * 0.019, 0.56, 0.97);
     const endRise = terrH(lamp.x + dx * 7.5, lamp.z + dz * 7.5) - lamp.y;
@@ -4075,7 +4315,9 @@ function buildWorld(mapIdx, quality) {
       W.horizon.position.copy(sky.uAhead.value);
       W.horizon.position.y = .21;
     }
-    W.sun.position.set(px + W.sunDir.x * 250, W.heightAt(px, pz) + W.sunDir.y * 250, pz + W.sunDir.z * 250); W.sun.target.position.set(px, 0, pz); W.sun.target.updateMatrixWorld();
+    const groundY = W.heightAt(px, pz);
+    W.atmosphere.update(px,pz,groundY);
+    W.sun.position.set(px + W.sunDir.x * 250, groundY + W.sunDir.y * 250, pz + W.sunDir.z * 250); W.sun.target.position.set(px, 0, pz); W.sun.target.updateMatrixWorld();
     if (W.water) W.water.position.set(px, W.waterY, pz);
     beamMat.uniforms.uT.value = W.time; if (camPos) beamMat.uniforms.uCam.value.copy(camPos);
     if (W.neonMat) W.neonMat.color.setScalar(0.55 + 1.65 * NIGHT.value);
@@ -4151,7 +4393,7 @@ function applyQuality(scene) {
     setPostMode(true);
     if (!Post.init(GL.renderer, new THREE.Scene(), GL.camera, GL.w, GL.h, GL.pr, q)) setPostMode(false);
   }
-  if (Post.on && Post.bloom) Post.bloom.strength = q >= 2 ? 0.6 : 0.45;
+  if (Post.on && Post.bloom) Post.bloom.strength = q >= 2 ? .42 : .34;
   sizeGL();
   if (GL.onQuality) GL.onQuality(q);
 }
@@ -4464,6 +4706,89 @@ function softTexture() {
   g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
   return new THREE.CanvasTexture(c);
 }
+// Integrate a small emissive plume inside each exhaust's local bounding box.
+// The jets stay three-dimensional in chase, side views and the road mirror.
+function makeNitroJets(api) {
+  const d = api.dims;
+  const tip = api.exhaust || {x:d.W*.28,y:Math.max(.22,d.wheelR*.94),z:-d.L*.5-.035,r:.054};
+  const group = new THREE.Group();
+  group.name = 'nitro-jets';
+  // Imported bodies can be scaled from arbitrary model units to metres.
+  group.scale.setScalar(1/api.body.scale.x);
+  const geometry = new THREE.BoxGeometry(.46,.46,2.2).translate(0,0,-1.1);
+  const uniforms = {uJetTime:{value:0}, uPower:{value:0}, uRadius:{value:tip.r}, uLength:{value:1}};
+  const material = new THREE.ShaderMaterial({
+    uniforms, transparent:true, depthWrite:false, blending:THREE.AdditiveBlending, fog:false,
+    vertexShader:`
+      varying vec3 vEntry, vRay;
+      void main(){
+        vec4 eye = modelViewMatrix*vec4(position,1.);
+        vec3 axis = vec3(1.,1.,-1.);
+        vEntry = position*axis;
+        vRay = (eye.xyz*mat3(modelViewMatrix))*axis;
+        gl_Position = projectionMatrix*eye;
+      }`,
+    fragmentShader:`
+      uniform float uJetTime, uPower, uRadius, uLength;
+      varying vec3 vEntry, vRay;
+      void main(){
+        vec3 ray = normalize(vRay);
+        vec3 lo = vec3(-.23,-.23,0.), hi = vec3(.23,.23,2.2);
+        vec3 face = mix(lo,hi,step(vec3(0.),ray));
+        vec3 exitDist = abs(face-vEntry)/max(abs(ray),vec3(.00001));
+        float stepLen = min(exitDist.x,min(exitDist.y,exitDist.z))/16.;
+        vec3 p = vEntry + ray*(.5*stepLen), light = vec3(0.);
+        float time = uJetTime;
+        float reach = uLength*(.94+.04*sin(41.*time)+.02*sin(91.*time));
+        for (int i=0;i<16;i++){
+          float t = p.z/reach;
+          if(t<1.){
+            float wave = t*26.-time*33.;
+            vec2 drift = vec2(sin(wave),cos(wave*1.31))*.038*t*t;
+            float shock = .5+.5*cos(32.*t-time*6.);
+            float width = uRadius*(1.+.18*shock)+.052*sin(3.14159*t);
+            width *= 1.-.78*t*t;
+            vec2 offset = (p.xy-drift)/width;
+            float r2 = dot(offset,offset);
+            float hot = exp2(-4.6*r2)*(1.-smoothstep(.02,.63,t));
+            float flame = exp2(-1.45*r2)*(.57+.43*shock);
+            vec3 fringe = mix(vec3(.035,.73,3.1),vec3(.58,.10,1.85),t);
+            light += (vec3(5.,6.,7.)*hot+fringe*flame)*(1.-smoothstep(.16,1.,t));
+          }
+          p += stepLen*ray;
+        }
+        gl_FragColor = vec4(light*(uPower*stepLen*9.),1.);
+        #include <tonemapping_fragment>
+        #include <encodings_fragment>
+      }`
+  });
+  for (const side of [-1,1]) {
+    const plume = new THREE.Mesh(geometry,material);
+    plume.position.set(side*tip.x,tip.y,tip.z);
+    plume.renderOrder = 3;
+    group.add(plume);
+  }
+  api.body.add(group);
+  return {group,uniforms,tip};
+}
+
+function updateNitroJets(v,driving,time,dt) {
+  const active = driving && v.boosting && !v.water && !v.parked;
+  if (!v.jets) {
+    if (!active) return 0;
+    v.jets = makeNitroJets(v.api);
+  }
+  const {group,uniforms} = v.jets;
+  const power = uniforms.uPower;
+  power.value = !driving || v.water || v.parked ? 0 :
+    lerp(power.value,active?1:0,1-Math.exp(-dt*(active?38:26)));
+  group.visible = power.value>.012;
+  if (!group.visible) return 0;
+  uniforms.uJetTime.value = time;
+  uniforms.uLength.value = (.43+1.63*power.value)*(.68+.32*clamp(Math.abs(v.vf)/60,0,1));
+  return power.value;
+}
+
 class Particles {
   constructor(max, additive, tex) {
     this.max = max; this.ptr = 0;
@@ -5655,13 +5980,13 @@ const Game = {
   mode: 'boot', W: null, mapIdx: -1, env: null, player: null, rivals: [], traffic: [], trafficPool: [], ev: null, wp: null,
   hours: 12, acc: 0, simT: 0, camH: 0, camP: { x: 0, y: 0, z: 0 }, camShake: 0, saveT: 0, todT: 0, hintT: 0, nearEv: null, nearTrap: null,
   drift: { score: 0, t: 0, quiet: 0 }, kmAcc: 0, lastHit: 0, lastImpactSound: -1, outT: 0, waterT: 0, coolMiss: 0, toastT: 0, cashT: 0, cashSum: 0, pauseFrom: 'roam',
-  miniT: 0, bigMapT: 0, smoke: null, spark: null, flame: null, headL: null, last: 0, fatalCount: 0, loading: false, traps: {}, pose: {}, keepWorld: false,
+  miniT: 0, bigMapT: 0, smoke: null, spark: null, headL: null, last: 0, fatalCount: 0, loading: false, traps: {}, pose: {}, keepWorld: false,
 
   /* ---------------------------- boot ---------------------------- */
   init: function () {
     if (!initGL()) return false;
     Input.init(); Garage.init();
-    const tex = softTexture(); this.smoke = new Particles(500, false, tex); this.spark = new Particles(160, true, tex); this.flame = new Particles(120, true, tex);
+    const tex = softTexture(); this.smoke = new Particles(500, false, tex); this.spark = new Particles(160, true, tex);
     this.worldEnv = makeWorldEnvironments(GL.renderer);
     GL.onRebuild = function () { Game.rebuildAfterLoss(); };
     GL.onQuality = function () { Game.applyShadowFlags(); };
@@ -5709,7 +6034,7 @@ const Game = {
     this.missionReset(); Net.leaveWorld();
     if (this.player && this.player.mesh) { this.player.mesh.parent && this.player.mesh.parent.remove(this.player.mesh); }
     this.clearRivals(); this.clearTraffic();
-    if (this.W) { this.smoke.clear(); this.spark.clear(); this.flame.clear(); this.W.paintProbe.dispose(); this.W.dispose(); this.W = null; }
+    if (this.W) { this.smoke.clear(); this.spark.clear(); this.W.paintProbe.dispose(); this.W.dispose(); this.W = null; }
     this.player = null; this.mapIdx = -1; this.wp = null; this.nearEv = null;
   },
   start: function () { // from menu: continue where we left off
@@ -5733,8 +6058,11 @@ const Game = {
     this.W = buildWorld(idx, q); this.mapIdx = idx; this.miniT = 0; const W = this.W;
     this.onFoot = false; this.walk = null; this.parked = []; this.chasers = []; this.cops = []; this.peds = []; this.wanted = 0; this.lostT = 0;
     W.paintProbe = makePaintProbe(W);
+    // Keep one non-shadowing exhaust light so boost never recompiles the scene.
+    W.jetLight = new THREE.PointLight(0x439cff,0,4.3,2);
+    W.scene.add(W.jetLight);
     W.weather = makeStreetWeather(W,this.smoke.mat.uniforms.map.value);
-    W.environments = this.worldEnv; [this.smoke.points, this.spark.points, this.flame.points].forEach(function (p) { W.scene.add(p); });
+    W.environments = this.worldEnv; [this.smoke.points, this.spark.points].forEach(function (p) { W.scene.add(p); });
     this.hours = mapClock(map); this.todT = 0;
     this.makePlayer();
     const p = SAVE.pos;
@@ -6172,8 +6500,16 @@ const Game = {
       const off = !v.onRoad, c = off ? [0.62, 0.52, 0.38] : [0.82, 0.82, 0.84];
       [-1, 1].forEach((s) => { if (Math.random() < Math.min(1, v.slip * dt * 50)) this.smoke.emit(v.x - sh * v.halfL * 0.7 + lx * s * v.halfW, v.y + 0.25, v.z - ch * v.halfL * 0.7 + lz * s * v.halfW, v.vx * 0.2 + (Math.random() - 0.5), 0.6 + Math.random() * 0.5, v.vz * 0.2 + (Math.random() - 0.5), 1.1 + Math.random() * 0.6, 0.9, 2.2, c[0], c[1], c[2], off ? 0.35 : 0.42); });
     } else if (!v.onRoad && sp > 12 && Math.random() < dt * 40) this.smoke.emit(v.x - sh * 1.5, v.y + 0.2, v.z - ch * 1.5, (Math.random() - 0.5) * 2, 0.8, (Math.random() - 0.5) * 2, 0.9, 0.7, 2.0, 0.6, 0.5, 0.36, 0.28);
-    if (v.boosting) for (let i = 0; i < 2; i++) this.flame.emit(v.x - sh * (v.halfL + 0.2) + lx * (Math.random() - 0.5) * 0.5, v.y + 0.45, v.z - ch * (v.halfL + 0.2) + lz * (Math.random() - 0.5) * 0.5, -sh * 5 + v.vx * 0.3, 0.2, -ch * 5 + v.vz * 0.3, 0.22, 0.5, -1.2, 0.3, 0.6, 1, 0.9);
-    this.smoke.update(dt, GL.h); this.spark.update(dt, GL.h); this.flame.update(dt, GL.h);
+    const W = this.W;
+    const power = updateNitroJets(v,!this.onFoot,W.time,dt);
+    W.jetLight.intensity = 3.2*power;
+    if (power>0) {
+      const {group,tip} = v.jets;
+      group.updateWorldMatrix(true,false);
+      W.jetLight.position.set(0,tip.y+.14,tip.z-.58).applyMatrix4(group.matrixWorld);
+    }
+    for (const rival of this.rivals) updateNitroJets(rival,true,W.time,dt);
+    this.smoke.update(dt, GL.h); this.spark.update(dt, GL.h);
   },
 
   /* ---------------------------- camera ---------------------------- */

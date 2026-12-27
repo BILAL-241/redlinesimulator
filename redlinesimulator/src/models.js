@@ -472,6 +472,7 @@ function addLights(bag, sh, fn, make) {
 function addExhaust(bag, sh, fn, stage) {
   const zr = -sh.L / 2 + 0.06, y = fn.yBotAt(zr) + 0.1, r = 0.045 + stage * 0.008;
   [-1, 1].forEach(function (s) { bag.prim('chrome', 'cyl', T(s * sh.W * 0.28, y, zr - 0.02, Math.PI / 2, 0, 0, r, 0.14, r)); bag.prim('dark', 'cyl', T(s * sh.W * 0.28, y, zr - 0.09, Math.PI / 2, 0, 0, r * 0.7, 0.02, r * 0.7)); });
+  return {x:sh.W*.28,y,z:zr-.10,r};
 }
 
 function addSpoiler(bag, sh, fn, sp) {
@@ -953,7 +954,7 @@ function buildCarMesh(car, prof, opts) {
     buildGreenhouse(sh, bag, fn);
     if(car.edition) arrivalDetails(bag, sh, fn, car.edition); else addLights(bag, sh, fn, car.make);
   }
-  if(car.edition!=='fastback') addExhaust(bag, sh, fn, prof.perf ? prof.perf.engine : 0);
+  const exhaust = car.edition==='fastback' ? null : addExhaust(bag, sh, fn, prof.perf ? prof.perf.engine : 0);
   if(modernBody(sh) && prof.spoiler){
     const p=prof.spoiler, L=sh.L,W=sh.W,z=-L*.5+.34, y=fn.yTopAt(z);
     const h=p>=3?(sh.edition==='clubsport'?.19:.13):p===2?.087:.041;
@@ -1006,7 +1007,7 @@ function buildCarMesh(car, prof, opts) {
 
   group.traverse(function (o) { if (o.isMesh && opts.noShadow) o.castShadow = false; });
   const api = {
-    wheels: wheels, bodyMat: M.paint, tailMat: M.tail, headMat: M.head, glow: glow, body: body,
+    exhaust, wheels: wheels, bodyMat: M.paint, tailMat: M.tail, headMat: M.head, glow: glow, body: body,
     dims: { L: sh.L, W: sh.W, roof: sh.gh.roof, wheelR: sh.R, belt: sh.gh.belt, wb: sh.wb },
     setBrake: function (on) { M.tail.emissiveIntensity = on ? 3.6 : api.tailBase; },
     setNight: function (n) { api.tailBase = 0.9 + n * 0.9; M.head.emissiveIntensity = 0.9 + n * 3.4; },

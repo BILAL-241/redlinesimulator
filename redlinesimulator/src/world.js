@@ -898,23 +898,193 @@ function rearLightPosition(target, dims) {
   return target.set(0, Math.max(.55,dims.belt*.85), -dims.L*.5-.24);
 }
 
+// Camera-facing slices accumulate scattering only in front of opaque surfaces.
+// Shared depth testing also works with the mirrored street and paint cameras.
+function makeStreetAtmosphere(W) {
+  const sky = W.sky.material.uniforms;
+  const uniforms = {uNight:NIGHT, uTime:sky.uTime, uAhead:sky.uAhead,
+    uGround:{value:0}, uLayers:{value:1}, uSlices:{value:1}};
+  function slices(count, instanced, nx=1, ny=1) {
+    const geo = instanced ? new THREE.InstancedBufferGeometry() : new THREE.BufferGeometry();
+    const verts = [], indices = [];
+    for (let i=0; i<count; i++) {
+      for (let y=0;y<=ny;y++) for (let x=0;x<=nx;x++) {
+        const j = verts.length/3;
+        verts.push(2*x/nx-1,2*y/ny-1,i);
+        if (x<nx && y<ny) indices.push(j,j+1,j+nx+2, j,j+nx+2,j+nx+1);
+      }
+    }
+    geo.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));
+    geo.setIndex(indices);
+    return geo;
+  }
+  function batch(name,geo,blending,vertexShader,fragmentShader) {
+    const m = new THREE.Mesh(geo,new THREE.ShaderMaterial({
+      transparent:true, depthWrite:false, fog:false, blending, uniforms, vertexShader, fragmentShader
+    }));
+    m.name = name;
+    m.frustumCulled = false;
+    W.scene.add(m);
+    return m;
+  }
+  // Integrate a low bank of drifting mist from far to near. Increasing step
+  // lengths keep the densest sampling near the car and leave the sky clear.
+  // Evaluate slow-changing density on a grid instead of repeating the wind
+  // and phase calculations at full display resolution on every layer.
+  const cols = 40, rows = 32;
+  const mist = batch('street-mist',slices(12,false,cols,rows),THREE.NormalBlending,`
+    uniform float uLayers, uTime, uNight, uGround;
+    uniform vec3 uAhead;
+    varying vec4 vFog;
+    void main(){
+      float t = 1. - position.z/uLayers, prev = t-1./uLayers;
+      float a = 3.+185.*prev*prev, b = 3.+185.*t*t;
+      float stepSize = b-a;
+      vec3 eye = vec3(position.xy/vec2(projectionMatrix[0][0],projectionMatrix[1][1]),-1.) * (.5*(a+b));
+      vec3 ray = eye * mat3(viewMatrix);
+      gl_Position = projectionMatrix * vec4(eye,1.);
+      vec3 p = cameraPosition + ray;
+      float h = (p.y-uGround)*.112;
+      float bank = exp2(-h*h);
+      vec2 wind = p.xz * .085 + uTime * vec2(.065,-.023);
+      float vapor = .78 + .32*sin(wind.x+wind.y)*sin(wind.y*1.6-wind.x*.51);
+      float opticalDepth = bank * vapor * stepSize * (.00042+.00165*uNight);
+      float forward = max(0.,dot(normalize(ray),uAhead));
+      vec3 glow = vec3(.29,.112,.033) * pow(forward,8.);
+      vec3 tint = mix(vec3(.55,.65,.8), vec3(.094,.15,.27)+glow, uNight);
+      vFog = vec4(tint,1.-exp(-opticalDepth));
+    }`,`
+    varying vec4 vFog;
+    void main(){
+      gl_FragColor = vFog;
+      #include <tonemapping_fragment>
+      #include <encodings_fragment>
+    }`);
+  mist.renderOrder = 1;
+
+  // Each neon strip is a line segment surrounded by scattering air. A zero
+  // half-axis denotes a streetlamp, with its origin at the actual bulb.
+  const capacity = 72, geo = slices(17,true);
+  for (const key of ['source','halfAxis','radiance']) {
+    geo.setAttribute(key,new THREE.InstancedBufferAttribute(new Float32Array(capacity*3),3)
+      .setUsage(THREE.DynamicDrawUsage));
+  }
+  geo.instanceCount = 0;
+  const lights = batch('street-light-volumes',geo,THREE.AdditiveBlending,`
+    attribute vec3 source, halfAxis, radiance;
+    uniform float uSlices, uTime;
+    varying vec3 vOffset, vAxis, vLight;
+    varying float vThickness;
+    void main(){
+      bool lamp = dot(halfAxis,halfAxis)<.001;
+      mat3 view = mat3(viewMatrix);
+      vec3 center = lamp ? vec3(0.,-4.,0.) : vec3(0.);
+      vec3 extent = lamp ? vec3(5.8) : abs(view*halfAxis)+vec3(2.6);
+      float z = (2.*position.z+1.)/uSlices-1.;
+      vec3 local = vec3(position.xy,z)*extent;
+      vec3 eye = (viewMatrix*vec4(source+center,1.)).xyz + local;
+      vOffset = center + local*view;
+      vAxis = halfAxis;
+      vec2 wind = (source.xz+vOffset.xz)*.085 + uTime*vec2(.065,-.023);
+      vLight = radiance * (1.+.16*sin(wind.x+wind.y)*sin(wind.y*1.6-wind.x*.51));
+      vThickness = 2.*extent.z/uSlices;
+      gl_Position = projectionMatrix * vec4(eye,1.);
+    }`,`
+    varying vec3 vOffset, vAxis, vLight;
+    varying float vThickness;
+    void main(){
+      float len2 = dot(vAxis,vAxis);
+      float scatter;
+      if (len2<.001) {
+        float down = -vOffset.y;
+        float radius = .39 + .412*max(down,0.);
+        float r2 = dot(vOffset.xz,vOffset.xz);
+        float cone = 1.-smoothstep(.16,1.,r2/(radius*radius));
+        cone *= smoothstep(-.1,.28,down)*(1.-smoothstep(8.35,9.55,down));
+        scatter = (.215+.008*max(0.,down))*cone/(1.+.59*max(0.,down));
+        scatter += .36*exp2(-3.1*(r2+down*down));
+      } else {
+        vec3 delta = vOffset-vAxis*clamp(dot(vAxis,vOffset)/len2,-1.,1.);
+        float d2 = dot(delta,delta);
+        scatter = .168*exp2(-4.4*d2)+.034*exp2(-.97*d2);
+      }
+      gl_FragColor = vec4(vLight, min(.75,scatter*vThickness));
+      #include <tonemapping_fragment>
+      #include <encodings_fragment>
+    }`);
+  lights.renderOrder = 2;
+
+  const sources = [], nearby = [], warm = new THREE.Color(1,.76,.39);
+  function add(x,y,z,ax,ay,az,color,lamp,material) {
+    sources.push({x,y,z,ax,ay,az,color,lamp,material});
+  }
+  function neon(x,y,z,w,h,d,color) {
+    const span = Math.max(w,h,d);
+    add(x,y+h*.5,z,w===span?w*.5:0,h===span?h*.5:0,d===span?d*.5:0,color);
+  }
+  function lampHead(x,y,z,lamp) {
+    add(x,y,z,0,0,0,warm,lamp);
+  }
+  function gantry(mesh) {
+    const p = mesh.position, a = mesh.rotation.y;
+    add(p.x,p.y+7.2,p.z,11*Math.cos(a),0,-11*Math.sin(a),mesh.material.emissive,null,mesh.material);
+  }
+  function update(px,pz,ground) {
+    const q = W.quality, night = NIGHT.value, range = [84,120,160][q];
+    uniforms.uGround.value = ground;
+    uniforms.uLayers.value = [6,9,12][q];
+    uniforms.uSlices.value = [9,13,17][q];
+    mist.geometry.setDrawRange(0,6*cols*rows*uniforms.uLayers.value);
+    geo.setDrawRange(0,6*uniforms.uSlices.value);
+    nearby.length = 0;
+    for (const s of sources) {
+      if (s.lamp && (s.lamp.broken || !night)) continue;
+      const dx = px-s.x, dz = pz-s.z;
+      s.distance2 = dx*dx+dz*dz;
+      if (s.distance2<range*range) nearby.push(s);
+    }
+    const limit = [24,48,capacity][q];
+    if (nearby.length>limit) nearby.sort((a,b)=>a.distance2-b.distance2);
+    geo.instanceCount = Math.min(nearby.length,limit);
+    lights.visible = geo.instanceCount>0;
+    const a = geo.attributes;
+    for (let i=0;i<geo.instanceCount;i++) {
+      const s = nearby[i], c = s.color;
+      const power = s.lamp ? night : (.1+.9*night)*(s.material?s.material.emissiveIntensity:1);
+      const gain = power*(1-smoothstep(.48,1,s.distance2/(range*range)));
+      a.source.setXYZ(i,s.x,s.y,s.z);
+      a.halfAxis.setXYZ(i,s.ax,s.ay,s.az);
+      a.radiance.setXYZ(i,c.r*gain,c.g*gain,c.b*gain);
+    }
+    a.source.needsUpdate = a.halfAxis.needsUpdate = a.radiance.needsUpdate = true;
+  }
+  return {mist,lights,neon,lampHead,gantry,update};
+}
+
 // Visible emission lives in the source materials. A small, fixed light budget
 // supplies diffuse and specular light to nearby PBR surfaces without compiling
 // a new shader every time a vehicle arrives or a storefront leaves view.
-function createSpillLights(scene) {
+function createSpillLights(scene, atmosphere) {
   const cells = new Map(), size = 40, key = (i,j) => i*65536+j;
   const slots = [], candidates = [], tails = new WeakMap(), chosen = new Set();
   const amber = lin('#ffb360'), room = lin('#ffd29b'), cool = lin('#9cdcff');
   const red = lin('#ff1220'), market = lin('#8ceaff');
   const position = new THREE.Vector3();
-  function add(kind, x, y, z, color, power, range, nx=0, nz=0, material=null) {
+  function add(kind, x, y, z, color, power, range, nx=0, nz=0, material=null, lamp=null) {
     const id = key(Math.floor(x/size), Math.floor(z/size));
     if (!cells.has(id)) cells.set(id, []);
-    cells.get(id).push({kind,x,y,z,color,power,range,nx,nz,material});
+    cells.get(id).push({kind,x,y,z,color,power,range,nx,nz,material,lamp});
   }
-  function register(kind,x,y,z,w,h,d,angle,color) {
+  function register(kind,x,y,z,w,h,d,angle,color,lamp) {
+    if (kind === 'lampHead') {
+      const hx = x+1.9*Math.sin(angle), hz = z+1.9*Math.cos(angle);
+      if (atmosphere) atmosphere.lampHead(hx,y+8.25,hz,lamp);
+      add('lamp',hx,y+6.7,hz,room,3.1,14,0,0,null,lamp);
+      return;
+    }
     if (kind === 'neon') {
-      add('sign', x, y+.16, z, color, w>6 || d>6 ? 3.6 : 2.1, w>6 || d>6 ? 23 : 15);
+      if (atmosphere) atmosphere.neon(x,y,z,w,h,d,color);
+      add('sign', x, y+h*.5, z, color, w>6 || d>6 ? 3.6 : 2.1, w>6 || d>6 ? 23 : 15);
       return;
     }
     if (!['building','house','coastalBuilding','marketFront','divideBarn'].includes(kind)) return;
@@ -957,6 +1127,7 @@ function createSpillLights(scene) {
     }
   }
   function gantry(mesh) {
+    if (atmosphere) atmosphere.gantry(mesh);
     add('sign',mesh.position.x,mesh.position.y+6.9,mesh.position.z,amber,2.8,23,0,0,mesh.material);
   }
   function update(p,dt,quality,night,game,remotes) {
@@ -973,9 +1144,9 @@ function createSpillLights(scene) {
       if (!list) continue;
       for (const a of list) {
         const dx = p.x-a.x, dz = p.z-a.z, d2 = dx*dx+dz*dz;
-        if (d2>35*35 || dx*a.nx+dz*a.nz < -.1) continue;
+        if ((a.lamp && a.lamp.broken) || d2>35*35 || dx*a.nx+dz*a.nz < -.1) continue;
         const brightness = a.material ? a.material.emissiveIntensity :
-          a.kind === 'window' ? night : .18+.82*night;
+          a.kind === 'window' || a.lamp ? night : .18+.82*night;
         a.intensity = a.power * brightness;
         if (a.intensity <= 0) continue;
         a.score = a.intensity/(30+d2);
@@ -1088,8 +1259,9 @@ function buildWorld(mapIdx, quality) {
   W.waterY = th.wl === null ? -1e9 : th.wl;
   const F = generateRoads(map); W.F = F; W.net = F.net;
   const sc = W.scene; sc.fog = new THREE.FogExp2(0xaabbcc, map.fog);
-  W.spill = createSpillLights(sc);
   W.sky = makeSky(); sc.add(W.sky);
+  W.atmosphere = makeStreetAtmosphere(W);
+  W.spill = createSpillLights(sc,W.atmosphere);
   W.hemi = new THREE.HemisphereLight(0xffffff, 0x555555, 0.8); sc.add(W.hemi);
   W.sun = new THREE.DirectionalLight(0xffffff, 2); W.sun.castShadow = q >= 1;
   const sm = q >= 2 ? 2048 : 1024; W.sun.shadow.mapSize.set(sm, sm);
@@ -1126,7 +1298,7 @@ function buildWorld(mapIdx, quality) {
     return mats[kind] || (mats[kind] = propMat(kind, wallMap));
   };
   const put = function (kind, x, y, z, sx, sy, sz, ry, col, lamp) {
-    W.spill.register(kind,x,y,z,sx,sy,sz,ry,col);
+    W.spill.register(kind,x,y,z,sx,sy,sz,ry,col,lamp);
     const cx = Math.floor(x / CH), cz = Math.floor(z / CH), key = cx * 4096 + cz;
     let ch = store.get(key); if (!ch) store.set(key, ch = { cx: cx, cz: cz, kinds: {} });
     (ch.kinds[kind] || (ch.kinds[kind] = [])).push({ m: mat4(x, y, z, sx, sy, sz, ry), c: col, lamp: lamp });
@@ -1342,7 +1514,7 @@ function buildWorld(mapIdx, quality) {
       while (s < rt.len) {
         const o = rt.at(s), px = o.x + -o.tz * side * (r.w / 2 + 2.6), pz = o.z + o.tx * side * (r.w / 2 + 2.6);
         if ((theme !== 'divide' || divideZone(px) === 'coast') && roadClear(px, pz, 0.6)) {
-          const ry = Math.atan2(-o.tx * side, -o.tz * side) + Math.PI;
+          const ry = Math.atan2(o.tz * side, -o.tx * side); // arm points toward the lane
           const lamp = { y: terrH(px, pz) + 0.05, ry: ry };
           addCol(px, pz, 0.3, 0.3, true, lamp);
           put('lamp', px, lamp.y, pz, 1, 1, 1, ry, white, lamp);
@@ -1379,7 +1551,7 @@ function buildWorld(mapIdx, quality) {
   W.knockLamp = function (col, dx, dz, impact) {
     if (!col.lamp || col.broken) return false;
     const lamp = col.lamp;
-    col.broken = true;
+    col.broken = lamp.broken = true;
     lamp.x = col.x; lamp.z = col.z; lamp.dx = dx; lamp.dz = dz; lamp.t = 0;
     lamp.duration = clamp(1.12 - impact * 0.019, 0.56, 0.97);
     const endRise = terrH(lamp.x + dx * 7.5, lamp.z + dz * 7.5) - lamp.y;
@@ -1452,7 +1624,9 @@ function buildWorld(mapIdx, quality) {
       W.horizon.position.copy(sky.uAhead.value);
       W.horizon.position.y = .21;
     }
-    W.sun.position.set(px + W.sunDir.x * 250, W.heightAt(px, pz) + W.sunDir.y * 250, pz + W.sunDir.z * 250); W.sun.target.position.set(px, 0, pz); W.sun.target.updateMatrixWorld();
+    const groundY = W.heightAt(px, pz);
+    W.atmosphere.update(px,pz,groundY);
+    W.sun.position.set(px + W.sunDir.x * 250, groundY + W.sunDir.y * 250, pz + W.sunDir.z * 250); W.sun.target.position.set(px, 0, pz); W.sun.target.updateMatrixWorld();
     if (W.water) W.water.position.set(px, W.waterY, pz);
     beamMat.uniforms.uT.value = W.time; if (camPos) beamMat.uniforms.uCam.value.copy(camPos);
     if (W.neonMat) W.neonMat.color.setScalar(0.55 + 1.65 * NIGHT.value);

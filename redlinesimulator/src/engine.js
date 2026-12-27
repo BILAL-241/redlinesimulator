@@ -52,7 +52,7 @@ function applyQuality(scene) {
     setPostMode(true);
     if (!Post.init(GL.renderer, new THREE.Scene(), GL.camera, GL.w, GL.h, GL.pr, q)) setPostMode(false);
   }
-  if (Post.on && Post.bloom) Post.bloom.strength = q >= 2 ? 0.6 : 0.45;
+  if (Post.on && Post.bloom) Post.bloom.strength = q >= 2 ? .42 : .34;
   sizeGL();
   if (GL.onQuality) GL.onQuality(q);
 }
@@ -365,6 +365,89 @@ function softTexture() {
   g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
   return new THREE.CanvasTexture(c);
 }
+// Integrate a small emissive plume inside each exhaust's local bounding box.
+// The jets stay three-dimensional in chase, side views and the road mirror.
+function makeNitroJets(api) {
+  const d = api.dims;
+  const tip = api.exhaust || {x:d.W*.28,y:Math.max(.22,d.wheelR*.94),z:-d.L*.5-.035,r:.054};
+  const group = new THREE.Group();
+  group.name = 'nitro-jets';
+  // Imported bodies can be scaled from arbitrary model units to metres.
+  group.scale.setScalar(1/api.body.scale.x);
+  const geometry = new THREE.BoxGeometry(.46,.46,2.2).translate(0,0,-1.1);
+  const uniforms = {uJetTime:{value:0}, uPower:{value:0}, uRadius:{value:tip.r}, uLength:{value:1}};
+  const material = new THREE.ShaderMaterial({
+    uniforms, transparent:true, depthWrite:false, blending:THREE.AdditiveBlending, fog:false,
+    vertexShader:`
+      varying vec3 vEntry, vRay;
+      void main(){
+        vec4 eye = modelViewMatrix*vec4(position,1.);
+        vec3 axis = vec3(1.,1.,-1.);
+        vEntry = position*axis;
+        vRay = (eye.xyz*mat3(modelViewMatrix))*axis;
+        gl_Position = projectionMatrix*eye;
+      }`,
+    fragmentShader:`
+      uniform float uJetTime, uPower, uRadius, uLength;
+      varying vec3 vEntry, vRay;
+      void main(){
+        vec3 ray = normalize(vRay);
+        vec3 lo = vec3(-.23,-.23,0.), hi = vec3(.23,.23,2.2);
+        vec3 face = mix(lo,hi,step(vec3(0.),ray));
+        vec3 exitDist = abs(face-vEntry)/max(abs(ray),vec3(.00001));
+        float stepLen = min(exitDist.x,min(exitDist.y,exitDist.z))/16.;
+        vec3 p = vEntry + ray*(.5*stepLen), light = vec3(0.);
+        float time = uJetTime;
+        float reach = uLength*(.94+.04*sin(41.*time)+.02*sin(91.*time));
+        for (int i=0;i<16;i++){
+          float t = p.z/reach;
+          if(t<1.){
+            float wave = t*26.-time*33.;
+            vec2 drift = vec2(sin(wave),cos(wave*1.31))*.038*t*t;
+            float shock = .5+.5*cos(32.*t-time*6.);
+            float width = uRadius*(1.+.18*shock)+.052*sin(3.14159*t);
+            width *= 1.-.78*t*t;
+            vec2 offset = (p.xy-drift)/width;
+            float r2 = dot(offset,offset);
+            float hot = exp2(-4.6*r2)*(1.-smoothstep(.02,.63,t));
+            float flame = exp2(-1.45*r2)*(.57+.43*shock);
+            vec3 fringe = mix(vec3(.035,.73,3.1),vec3(.58,.10,1.85),t);
+            light += (vec3(5.,6.,7.)*hot+fringe*flame)*(1.-smoothstep(.16,1.,t));
+          }
+          p += stepLen*ray;
+        }
+        gl_FragColor = vec4(light*(uPower*stepLen*9.),1.);
+        #include <tonemapping_fragment>
+        #include <encodings_fragment>
+      }`
+  });
+  for (const side of [-1,1]) {
+    const plume = new THREE.Mesh(geometry,material);
+    plume.position.set(side*tip.x,tip.y,tip.z);
+    plume.renderOrder = 3;
+    group.add(plume);
+  }
+  api.body.add(group);
+  return {group,uniforms,tip};
+}
+
+function updateNitroJets(v,driving,time,dt) {
+  const active = driving && v.boosting && !v.water && !v.parked;
+  if (!v.jets) {
+    if (!active) return 0;
+    v.jets = makeNitroJets(v.api);
+  }
+  const {group,uniforms} = v.jets;
+  const power = uniforms.uPower;
+  power.value = !driving || v.water || v.parked ? 0 :
+    lerp(power.value,active?1:0,1-Math.exp(-dt*(active?38:26)));
+  group.visible = power.value>.012;
+  if (!group.visible) return 0;
+  uniforms.uJetTime.value = time;
+  uniforms.uLength.value = (.43+1.63*power.value)*(.68+.32*clamp(Math.abs(v.vf)/60,0,1));
+  return power.value;
+}
+
 class Particles {
   constructor(max, additive, tex) {
     this.max = max; this.ptr = 0;
