@@ -28,7 +28,6 @@ function mapRedrawDue(timer, key, dt, interval) {
 }
 function drivingMinimapInterval(q) { return q <= 0 ? 1 / 12 : q === 1 ? 1 / 20 : 1 / 30; }
 function drivingMinimapZoom(speed, size) { return 0.2 * size / 256 * (1 - .2 * smoothstep(34, 52, Math.abs(speed))); }
-function chaseBlurTarget(q, speed, boost) { return q < 2 ? 0 : clamp((speed - 38) / 75, 0, 1) * .038 + (boost ? .023 : 0); }
 
 
 const Game = {
@@ -568,7 +567,7 @@ const Game = {
   },
 
   /* ---------------------------- camera ---------------------------- */
-  snapCamera: function () { this.camP.x = this.player.x - Math.sin(this.camH) * 7; this.camP.z = this.player.z - Math.cos(this.camH) * 7; this.camP.y = this.player.y + 2.5; },
+  snapCamera: function () { this.cameraCut = true; this.camP.x = this.player.x - Math.sin(this.camH) * 7; this.camP.z = this.player.z - Math.cos(this.camH) * 7; this.camP.y = this.player.y + 2.5; },
   camera: function (dt) {
     if (this.onFoot) { this.cameraWalk(dt); return; }
     const cam = GL.camera, v = this.player, P = this.pose.x === undefined ? v : this.pose, mode = settings.camera, sp = Math.hypot(v.vx, v.vz);
@@ -580,7 +579,7 @@ const Game = {
       const lx = Math.cos(P.h), lz = -Math.sin(P.h), eye = v.api.dims.belt + 0.36;
       cam.position.set(P.x + Math.sin(P.h) * 0.1 + lx * 0.34, v.y + eye, P.z + Math.cos(P.h) * 0.1 + lz * 0.34);
       cam.lookAt(cam.position.x + Math.sin(P.h) * 20, v.y + eye - 0.1 + v.tilt.rx * -8, cam.position.z + Math.cos(P.h) * 20);
-      cam.fov = lerp(cam.fov, 66 + Math.min(sp * 0.2, 12), Math.min(1, dt * 4)); GL.blur = 0;
+      cam.fov = lerp(cam.fov, 66 + Math.min(sp * 0.2, 12), Math.min(1, dt * 4));
     } else {
       const dist = (mode === 1 ? 5.0 : 6.8) + Math.min(sp * 0.02, 1.4), hgt = mode === 1 ? 1.55 : 2.15;
       const tx = P.x - sx * dist, tz = P.z - cz * dist; let ty = v.y + hgt;
@@ -589,7 +588,6 @@ const Game = {
       cam.position.set(this.camP.x, this.camP.y, this.camP.z);
       cam.lookAt(P.x + sx * 6, v.y + 1.0, P.z + cz * 6);
       cam.fov = lerp(cam.fov, 58 + clamp(sp * 0.22, 0, 14) + (v.boosting ? 7 : 0), Math.min(1, dt * 4));
-      GL.blur = GL.q < 2 ? 0 : lerp(GL.blur, chaseBlurTarget(GL.q, sp, v.boosting), Math.min(1, dt * 3));
     }
     if (this.camShake > 0) { cam.position.x += (Math.random() - 0.5) * this.camShake * 0.25; cam.position.y += (Math.random() - 0.5) * this.camShake * 0.25; this.camShake = Math.max(0, this.camShake - dt * 3); }
     cam.updateProjectionMatrix();
@@ -601,7 +599,9 @@ const Game = {
       const focus = this.onFoot ? this.walk : this.player;
       W.paintProbe.render(GL.renderer,focus,dt);
       W.roadMirror.render(GL.renderer, GL.camera, focus, dt);
-      glRender(W.scene, GL.camera, W.exposure);
+      const driving = this.mode==='roam' && !this.onFoot && !this.cameraCut;
+      glRender(W.scene, GL.camera, W.exposure, dt, driving ? settings.camera : null);
+      this.cameraCut = false;
     }
     finally { W.paintProbe.clear(); for (const mesh of hidden) mesh.visible = true; }
   },

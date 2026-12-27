@@ -208,24 +208,163 @@ function applyTimeOfDay(w, hours, camPos) {
 
 /* ------------------------------ POST ------------------------------ */
 const FinalShader = {
-  uniforms: { tDiffuse: { value: null }, uExp: { value: 1 }, uBlur: { value: 0 }, uVig: { value: 0.35 }, uSat: { value: 1.08 } },
+  uniforms: {
+    tDiffuse:{value:null}, uExp:{value:1}, uVig:{value:.35}, uSat:{value:1.08},
+    tDepth:{value:null}, tCars:{value:null}, uToPrevious:{value:null},
+    uShutter:{value:0}, uPixel:{value:null}
+  },
   vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: '\
-uniform sampler2D tDiffuse; uniform float uExp; uniform float uBlur; uniform float uVig; uniform float uSat; varying vec2 vUv;\n\
-vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14), 0.0, 1.0); }\n\
-void main(){\n\
-  vec2 dir = vUv - 0.5; float r = length(dir);\n\
-  vec3 col;\n\
-  if (uBlur <= 0.0001) { col = texture2D(tDiffuse, vUv).rgb; }\n\
-  else { vec2 stepUV = dir * uBlur * (0.3 + r);\n\
-    col = (texture2D(tDiffuse, vUv-stepUV*0.1).rgb + texture2D(tDiffuse, vUv-stepUV*0.5).rgb + texture2D(tDiffuse, vUv-stepUV*0.9).rgb) / 3.0;\n\
-  }\n\
-  col = aces(col * uExp);\n\
-  float l = dot(col, vec3(0.2126,0.7152,0.0722)); col = mix(vec3(l), col, uSat);\n\
-  col = pow(col, vec3(1.0/2.2)); col *= 1.0 - uVig * r * r * 1.5;\n\
-  gl_FragColor = vec4(col, 1.0);\n\
-}'
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uExp, uVig, uSat;
+    varying vec2 vUv;
+    #ifdef CAMERA_MOTION
+      uniform highp sampler2D tDepth;
+      uniform sampler2D tCars;
+      uniform mat4 uToPrevious;
+      uniform float uShutter;
+      uniform vec2 uPixel;
+      vec3 cameraBlur(vec3 center) {
+        if (uShutter<=0. || texture2D(tCars,vUv).r>.01) return center;
+        float depth = texture2D(tDepth,vUv).x;
+        // Current device depth reconstructs this pixel's 3D position. Project
+        // it into the previous frame without sampling any previous colors.
+        vec4 prev = uToPrevious * vec4(vec3(vUv,depth)*2.-1.,1.);
+        if (prev.w<=.001) return center;
+        vec2 motion = (.5*prev.xy/prev.w+.5-vUv)*uShutter;
+        float pixels = length(motion/uPixel);
+        if (pixels<.55) return center;
+        motion *= min(1.,24./pixels);
+        vec3 sum = center;
+        float weight = 1.;
+        // Stop the trail at silhouettes. A difference in reciprocal depth
+        // catches foreground crossings even for distant, near-white Z values.
+        for (int i=1;i<=8;i++) {
+          float t = float(i)/8.;
+          vec2 uv = vUv+motion*t;
+          if (any(lessThan(uv,vec2(0.))) || any(greaterThan(uv,vec2(1.)))) break;
+          if (texture2D(tCars,uv).r>.01) break;
+          float other = texture2D(tDepth,uv).x;
+          float delta = abs(other-depth)/max(.00005,1.-depth);
+          if (delta>.22) break;
+          float w = (1.-.55*t)*(1.-smoothstep(.075,.22,delta));
+          sum += texture2D(tDiffuse,uv).rgb*w;
+          weight += w;
+        }
+        return mix(center,sum/weight,smoothstep(.55,1.6,pixels));
+      }
+    #endif
+    vec3 aces(vec3 x){ return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.); }
+    void main(){
+      vec3 col = texture2D(tDiffuse,vUv).rgb;
+      #ifdef CAMERA_MOTION
+        col = cameraBlur(col);
+      #endif
+      col = aces(col*uExp);
+      float l = dot(col,vec3(.2126,.7152,.0722));
+      col = mix(vec3(l),col,uSat);
+      float r = length(vUv-.5);
+      col = pow(max(col,vec3(0.)),vec3(1./2.2))*(1.-uVig*r*r*1.5);
+      gl_FragColor = vec4(col,1.);
+    }`
 };
+
+// The only extra draw pass is the visible vehicle silhouettes. The world
+// depth already resolved by RenderPass supplies both occlusion and velocity.
+function makeCameraMotion(composer, fin, gl2) {
+  const u = fin.uniforms, target = composer.readBuffer;
+  target.depthTexture = new THREE.DepthTexture(target.width,target.height,THREE.UnsignedIntType);
+  u.tDepth.value = target.depthTexture;
+  const mask = new THREE.WebGLRenderTarget(1,1,{
+    format:gl2 ? THREE.RedFormat : THREE.RGBAFormat, depthBuffer:false, stencilBuffer:false
+  });
+  u.tCars.value = mask.texture;
+  u.uPixel.value = new THREE.Vector2();
+  u.uToPrevious.value = new THREE.Matrix4();
+  fin.material.defines.CAMERA_MOTION = 1;
+  const silhouette = new THREE.ShaderMaterial({
+    depthTest:false,depthWrite:false,side:THREE.DoubleSide, toneMapped:false,
+    uniforms:{tDepth:u.tDepth,uPixel:u.uPixel},
+    vertexShader:`void main(){ gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+    fragmentShader:`
+      uniform highp sampler2D tDepth;
+      uniform vec2 uPixel;
+      void main(){
+        float z = texture2D(tDepth,gl_FragCoord.xy*uPixel).x;
+        if (gl_FragCoord.z > z+.000004) discard;
+        gl_FragColor = vec4(1.);
+      }`
+  });
+  const layer = 29, tagged = new WeakSet(), clear = new THREE.Color();
+  function tag(root) {
+    if (tagged.has(root)) return;
+    root.traverse(o=>{
+      if (o.isMesh && o.material.depthWrite!==false) o.layers.enable(layer);
+    });
+    tagged.add(root);
+  }
+  const current = new THREE.Matrix4(), previous = new THREE.Matrix4();
+  const lastEye = new THREE.Vector3(), lastRotation = new THREE.Quaternion();
+  let scene, camera, lastScene, lastCamera, lastMode, lastFov, valid = false;
+  const pass = {
+    enabled:false, needsSwap:false,
+    setSize(w,h) {
+      mask.setSize(Math.max(1,Math.floor(w)),Math.max(1,Math.floor(h)));
+      u.uPixel.value.set(1/mask.width,1/mask.height);
+      valid = false;
+    },
+    prepare(sc,cam,dt,mode) {
+      scene = sc; camera = cam;
+      pass.enabled = false;
+      u.uShutter.value = 0;
+      if (mode==null || !(dt>0 && dt<.1)) { lastMode=null; valid=false; return; }
+      cam.updateMatrixWorld(true);
+      current.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse);
+      const travel = lastEye.distanceToSquared(cam.position);
+      const rotation = Math.abs(lastRotation.dot(cam.quaternion));
+      if (valid && lastScene===sc && lastCamera===cam && lastMode===mode &&
+          travel<144 && rotation>.965 && Math.abs(lastFov-cam.fov)<8 && !previous.equals(current)) {
+        // Compose in JS double precision before converting to GPU floats.
+        u.uToPrevious.value.copy(current).invert().premultiply(previous);
+        u.uShutter.value = Math.min(1,1/(110*dt));
+        pass.enabled = true;
+      }
+      valid = false; // commit history only after a successful main render
+      lastScene = sc; lastCamera = cam; lastMode = mode;
+    },
+    commit() {
+      if (lastMode==null || !camera) return;
+      previous.copy(current);
+      lastEye.copy(camera.position); lastRotation.copy(camera.quaternion); lastFov = camera.fov;
+      valid = true;
+    },
+    render(renderer) {
+      for (const o of scene.children) if (o.visible && o.userData.api && o.userData.api.dims) tag(o);
+      for (const o of camera.children) if (o.visible && o.name==='redline-cockpit') tag(o);
+      const saved = renderer.getRenderTarget(), layers = camera.layers.mask;
+      const background = scene.background, override = scene.overrideMaterial;
+      const shadows = renderer.shadowMap.autoUpdate, auto = renderer.autoClear, alpha = renderer.getClearAlpha();
+      renderer.getClearColor(clear);
+      try {
+        renderer.shadowMap.autoUpdate = false;
+        camera.layers.set(layer);
+        scene.background = null; scene.overrideMaterial = silhouette;
+        renderer.setRenderTarget(mask);
+        renderer.autoClear = false;
+        renderer.setClearColor(0,0); renderer.clear(true,false,false);
+        renderer.render(scene,camera);
+      } finally {
+        renderer.setClearColor(clear,alpha); renderer.autoClear = auto;
+        renderer.setRenderTarget(saved);
+        scene.background = background; scene.overrideMaterial = override;
+        camera.layers.mask = layers;
+        renderer.shadowMap.autoUpdate = shadows;
+      }
+    },
+    dispose(){ mask.dispose(); silhouette.dispose(); }
+  };
+  return pass;
+}
 
 // r128's bloom pass defaults to normalized 8-bit intermediates, even when
 // the composer is half-float. Keep the highlights linear until FinalShader.
@@ -282,7 +421,7 @@ function hdrSceneTarget(renderer,q) {
 }
 
 const Post = {
-  on: false, composer: null, bloom: null, fin: null, rp: null,
+  on: false, composer: null, bloom: null, fin: null, rp: null, motion: null,
   init: function (renderer, scene, camera, w, h, pr, q) {
     this.dispose();
     try {
@@ -295,9 +434,18 @@ const Post = {
       this.bloom = new THREE.UnrealBloomPass(new THREE.Vector2(Math.max(64, w >> 1), Math.max(64, h >> 1)), 0.5, 0.65, 1.0);
       configureHDRBloom(this.bloom);
       c.addPass(this.bloom);
-      this.fin = new THREE.ShaderPass(FinalShader); this.fin.renderToScreen = true; c.addPass(this.fin);
+      this.fin = new THREE.ShaderPass(FinalShader);
+      this.fin.renderToScreen = true;
+      // No intermediate swaps. The scene, bloom and final resolve always
+      // share the same HDR read buffer and its matching depth attachment.
+      this.fin.needsSwap = false;
+      if (q>=2 && (renderer.capabilities.isWebGL2 || renderer.extensions.has('WEBGL_depth_texture'))) {
+        this.motion = makeCameraMotion(c,this.fin,renderer.capabilities.isWebGL2);
+        c.addPass(this.motion);
+      }
+      c.addPass(this.fin);
       this.on = true; return true;
-    } catch (e) { this.dispose(); if (window.console) console.error('post init failed', e); this.dispose(); return false; }
+    } catch (e) { this.dispose(); if (window.console) console.error('post init failed', e); return false; }
   },
   resize: function (w, h, pr) { if (this.composer) { this.composer.setPixelRatio(pr); this.composer.setSize(w, h); if (this.bloom) this.bloom.setSize(Math.max(64, w >> 1), Math.max(64, h >> 1)); } },
   setCamera: function (scene, camera) { if (this.rp) { this.rp.scene = scene; this.rp.camera = camera; } },
@@ -308,11 +456,12 @@ const Post = {
       b.dispose();
       for (const m of [b.materialHighPassFilter,b.compositeMaterial,b.materialCopy,b.basic,...b.separableBlurMaterials]) m.dispose();
     }
+    if (this.motion) this.motion.dispose();
     if (this.fin) this.fin.material.dispose();
     if (c) {
       c.renderTarget1.dispose(); c.renderTarget2.dispose();
       c.copyPass.material.dispose();
     }
-    this.composer = this.bloom = this.fin = this.rp = null;
+    this.composer = this.bloom = this.fin = this.rp = this.motion = null;
   }
 };

@@ -3,7 +3,7 @@
    ENGINE: renderer + post, input, audio, particles, showroom/garage view
    ============================================================ */
 
-const GL = { renderer: null, canvas: null, camera: null, q: 2, autoQ: 2, ready: false, fpsAcc: 0, fpsN: 0, goodSecs: 0, autoWait: 0, onRebuild: null, lost: false, exposure: 1, blur: 0, vig: 0.35, w: 1, h: 1, pr: 1 };
+const GL = { renderer: null, canvas: null, camera: null, q: 2, autoQ: 2, ready: false, fpsAcc: 0, fpsN: 0, goodSecs: 0, autoWait: 0, onRebuild: null, lost: false, exposure: 1, vig: 0.35, w: 1, h: 1, pr: 1 };
 
 function showFatal(msg) {
   const el = document.getElementById('fatal');
@@ -71,11 +71,13 @@ function initGL() {
   GL.ready = true; applyQuality();
   return true;
 }
-function glRender(scene, camera, exposure) {
+function glRender(scene, camera, exposure, dt, drivingCamera) {
   const r = GL.renderer;
   if (Post.on && Post.composer) {
-    Post.setCamera(scene, camera); Post.fin.uniforms.uExp.value = exposure; Post.fin.uniforms.uBlur.value = GL.q >= 2 ? GL.blur : 0; Post.fin.uniforms.uVig.value = GL.vig;
+    Post.setCamera(scene, camera); Post.fin.uniforms.uExp.value = exposure; Post.fin.uniforms.uVig.value = GL.vig;
+    if (Post.motion) Post.motion.prepare(scene,camera,dt,drivingCamera);
     Post.composer.render();
+    if (Post.motion) Post.motion.commit();
   } else { r.toneMappingExposure = exposure; r.render(scene, camera); }
 }
 function autoQualityTick(dt) {
